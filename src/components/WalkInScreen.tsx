@@ -1,17 +1,20 @@
 import { flashChoices } from '../career'
-import { assetUrl } from '../data'
+import { assetUrl, bodySpot } from '../data'
 import { Hud } from './Hud'
-import type { FlashDef, FlashId, Mode, SaveData, WalkIn } from '../types'
+import { SpotPicker } from './SpotPicker'
+import type { BodySpotId, FlashDef, FlashId, Mode, SaveData, WalkIn } from '../types'
 
 interface Props {
   save: SaveData
   walkIn: WalkIn
   mode: Mode
   chosen: FlashId
+  spot: BodySpotId
   rushLeft?: number
   combo?: number
   onMute: () => void
   onChoose: (id: FlashId) => void
+  onSpot: (id: BodySpotId) => void
   onStamp: () => void
   onBack: () => void
 }
@@ -21,14 +24,17 @@ export function WalkInScreen({
   walkIn,
   mode,
   chosen,
+  spot,
   rushLeft,
   combo,
   onMute,
   onChoose,
+  onSpot,
   onStamp,
   onBack,
 }: Props) {
   const choices: FlashDef[] = flashChoices(save, walkIn.flash.id)
+  const asked = bodySpot(walkIn.spot)
   return (
     <div className="screen" data-testid="walkin-screen">
       <img className="bg-cover" src={assetUrl('bg_lobby.jpg')} alt="" />
@@ -43,8 +49,12 @@ export function WalkInScreen({
       </div>
       <div className="speech" data-testid="speech-bubble">
         <strong>{walkIn.client.name}</strong> — {walkIn.request}
+        <div className="spot-badge" data-testid="spot-badge">
+          {asked.label} · {asked.payMult.toFixed(1)}×
+        </div>
         {walkIn.coverUp ? <div className="cover-badge">COVER-UP SPECIAL · 1.5× PAY</div> : null}
       </div>
+      <SpotPicker requested={walkIn.spot} selected={spot} onSelect={onSpot} />
       <div className="choice-row">
         {choices.map((flash) => (
           <button

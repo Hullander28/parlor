@@ -8,6 +8,8 @@ mkdirSync(OUT, { recursive: true })
 const ASSETS = [
   'bg_lobby.jpg',
   'arm_canvas.jpg',
+  'back_canvas.jpg',
+  'leg_canvas.jpg',
   'client_skater.jpg',
   'client_biker.jpg',
   'client_vip.jpg',
@@ -74,7 +76,7 @@ async function setRange(page, selector, value) {
   )
 }
 
-async function placeStencil(page, { rotate = 35, scale = 1.12, drag = true } = {}) {
+async function placeStencil(page, { rotate = 35, scale = 1.12, drag = true, flip = false } = {}) {
   await waitFor(
     page,
     async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'stamp',
@@ -116,7 +118,86 @@ async function placeStencil(page, { rotate = 35, scale = 1.12, drag = true } = {
     4000,
     'scale',
   )
+  if (flip) {
+    await page.click('[data-testid="stencil-flip"]')
+    await waitFor(
+      page,
+      async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-flip'))) === '1',
+      4000,
+      'flip',
+    )
+  }
   await page.click('[data-testid="stamp-on-arm"]')
+}
+
+async function finishPiece(page, label) {
+  await waitFor(
+    page,
+    async () => {
+      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+      return stage === 'linework' || stage === 'shader'
+    },
+    10000,
+    `${label} stamp`,
+  )
+  const lineworkStage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+  if (lineworkStage === 'linework') {
+    await page.click('[data-testid="ink-black"]')
+    for (let pass = 0; pass < 4; pass++) {
+      await sweepCanvas(page)
+      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+      const line = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-line')))
+      console.log(label, 'linework pass', pass, stage, line)
+      if (stage === 'shader' || line >= 0.85) break
+    }
+  }
+  await waitFor(
+    page,
+    async () => {
+      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+      return stage === 'shader' || stage === 'wipe' || stage === 'reveal'
+    },
+    8000,
+    `${label} shader`,
+  )
+  await page.click('[data-testid="machine-shader"]').catch(() => {})
+  await page.click('[data-testid="ink-crimson"]')
+  for (let pass = 0; pass < 5; pass++) {
+    await sweepCanvas(page, { dipEvery: 6 })
+    await page.click('[data-testid="ink-teal"]').catch(() => {})
+    await sweepCanvas(page, { dipEvery: 6 })
+    const color = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-color')))
+    const canWipe = await page.$('[data-testid="wipe-reveal"]:not([disabled])')
+    console.log(label, 'shader pass', pass, color, Boolean(canWipe))
+    if (canWipe || color >= 0.85) break
+  }
+  await waitFor(
+    page,
+    async () => page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="wipe-reveal"]')
+      return btn instanceof HTMLButtonElement && !btn.disabled
+    }),
+    10000,
+    `${label} wipe trigger`,
+  )
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-testid="wipe-reveal"]')
+    if (!(btn instanceof HTMLButtonElement) || btn.disabled) throw new Error('wipe button unavailable')
+    btn.click()
+  })
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'wipe',
+    4000,
+    `${label} wipe stage`,
+  )
+  for (let i = 0; i < 8; i++) {
+    if (await page.$('[data-testid="payout-screen"]')) break
+    await sweepCanvas(page, { dipEvery: 99 })
+  }
+  await page.waitForSelector('[data-testid="payout-screen"]', { timeout: 12000 })
+  const snapOk = await page.$eval('[data-testid="payout-snapshot"]', (img) => img instanceof HTMLImageElement && img.naturalWidth > 0)
+  if (!snapOk) throw new Error(`${label} payout snapshot missing`)
 }
 
 async function waitFor(page, fn, timeout = 12000, label = 'condition') {
@@ -186,92 +267,57 @@ async function main() {
   await page.click('[data-testid="play-shift"]')
   await page.waitForSelector('[data-testid="walkin-screen"]')
   await shot(page, '05-walkin')
+  const firstBadge = await page.$eval('[data-testid="spot-badge"]', (el) => el.textContent || '')
+  if (!firstBadge.includes('FOREARM')) throw new Error(`First walk-in should be forearm, got ${firstBadge}`)
   await page.click('[data-testid="stamp-stencil"]')
   await page.waitForSelector('[data-testid="workbench-screen"]')
   await shot(page, '06-place')
   await placeStencil(page, { rotate: 35, scale: 1.12, drag: true })
-  await waitFor(
-    page,
-    async () => {
-      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
-      return stage === 'linework' || stage === 'shader'
-    },
-    10000,
-    'stencil stamp',
-  )
-  await shot(page, '06-stamped')
-  const lineworkStage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
-  if (lineworkStage !== 'linework') throw new Error(`Expected linework stage, got ${lineworkStage}`)
-
-  await page.click('[data-testid="ink-black"]')
-  for (let pass = 0; pass < 4; pass++) {
-    await sweepCanvas(page)
-    const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
-    const line = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-line')))
-    console.log('linework pass', pass, stage, line)
-    if (stage === 'shader' || line >= 0.85) break
-  }
-  await shot(page, '07-linework')
-
-  await waitFor(
-    page,
-    async () => {
-      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
-      return stage === 'shader' || stage === 'wipe' || stage === 'reveal'
-    },
-    8000,
-    'shader stage',
-  )
-
-  await page.click('[data-testid="machine-shader"]').catch(() => {})
-  await page.click('[data-testid="ink-crimson"]')
-  for (let pass = 0; pass < 5; pass++) {
-    await sweepCanvas(page, { dipEvery: 6 })
-    await page.click('[data-testid="ink-teal"]').catch(() => {})
-    await sweepCanvas(page, { dipEvery: 6 })
-    const color = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-color')))
-    const canWipe = await page.$('[data-testid="wipe-reveal"]:not([disabled])')
-    console.log('shader pass', pass, color, Boolean(canWipe))
-    if (canWipe || color >= 0.85) break
-  }
-  await shot(page, '08-shader')
-
-  await waitFor(
-    page,
-    async () => page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="wipe-reveal"]')
-      return btn instanceof HTMLButtonElement && !btn.disabled
-    }),
-    10000,
-    'wipe trigger',
-  )
-  await page.evaluate(() => {
-    const btn = document.querySelector('[data-testid="wipe-reveal"]')
-    if (!(btn instanceof HTMLButtonElement) || btn.disabled) throw new Error('wipe button unavailable')
-    btn.click()
-  })
-  await waitFor(
-    page,
-    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'wipe',
-    4000,
-    'wipe stage',
-  )
-  for (let i = 0; i < 8; i++) {
-    if (await page.$('[data-testid="payout-screen"]')) break
-    await sweepCanvas(page, { dipEvery: 99 })
-  }
-  await shot(page, '09-wipe')
-
-  await page.waitForSelector('[data-testid="payout-screen"]', { timeout: 12000 })
+  await finishPiece(page, 'arm')
   await shot(page, '10-payout')
   const stars = await page.$$eval('[data-testid="star-row"] .star.on', (els) => els.length)
   if (stars < 1) throw new Error('No stars on payout')
   const cash = await page.$eval('[data-testid="cash-pill"]', (el) => Number((el.textContent || '').replace(/[^0-9]/g, '')))
   if (!(cash > 0)) throw new Error(`Payout cash did not update, got ${cash}`)
-  const snapOk = await page.$eval('[data-testid="payout-snapshot"]', (img) => img instanceof HTMLImageElement && img.naturalWidth > 0)
-  if (!snapOk) throw new Error('Payout snapshot missing')
 
-  await page.click('[data-testid="save-portfolio"]')
+  await page.click('[data-testid="next-walkin"]')
+  await page.waitForSelector('[data-testid="walkin-screen"]')
+  const backBadge = await page.$eval('[data-testid="spot-badge"]', (el) => el.textContent || '')
+  if (!backBadge.includes('UPPER BACK') || !backBadge.includes('1.4')) {
+    throw new Error(`Second walk-in should be upper back, got ${backBadge}`)
+  }
+  await page.click('[data-testid="stamp-stencil"]')
+  await page.waitForSelector('[data-testid="workbench-screen"]')
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-spot'))) === 'back',
+    8000,
+    'back canvas',
+  )
+  await shot(page, '10b-back-place')
+  await placeStencil(page, { rotate: 35, scale: 1.05, drag: true, flip: true })
+  await finishPiece(page, 'back')
+  await shot(page, '10c-back-payout')
+
+  await page.click('[data-testid="next-walkin"]')
+  await page.waitForSelector('[data-testid="walkin-screen"]')
+  const legBadge = await page.$eval('[data-testid="spot-badge"]', (el) => el.textContent || '')
+  if (!legBadge.includes('LOWER LEG') || !legBadge.includes('1.2')) {
+    throw new Error(`Third walk-in should be lower leg, got ${legBadge}`)
+  }
+  await page.click('[data-testid="stamp-stencil"]')
+  await page.waitForSelector('[data-testid="workbench-screen"]')
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-spot'))) === 'leg',
+    8000,
+    'leg canvas',
+  )
+  await shot(page, '10d-leg-place')
+  await placeStencil(page, { rotate: -35, scale: 0.9, drag: true, flip: true })
+  await finishPiece(page, 'leg')
+  await shot(page, '10e-leg-payout')
+
   await page.click('[data-testid="next-walkin"]')
   await page.waitForSelector('[data-testid="walkin-screen"]')
   await page.click('[data-testid="walkin-back"]')

@@ -308,7 +308,7 @@ img {
 .client-frame img {
   display: block;
   width: 100%;
-  height: 168px;
+  height: 132px;
   object-fit: cover;
   object-position: center 20%;
 }
@@ -336,7 +336,8 @@ img {
   border-top-color: var(--ink);
 }
 
-.cover-badge {
+.cover-badge,
+.spot-badge {
   display: inline-block;
   margin-top: 6px;
   background: var(--gold);
@@ -347,11 +348,70 @@ img {
   font-weight: 800;
 }
 
+.spot-badge {
+  display: block;
+  width: fit-content;
+  background: var(--teal);
+  color: #fff;
+  margin-top: 8px;
+}
+
+.spot-picker {
+  position: relative;
+  z-index: 3;
+  margin: 8px 12px 0;
+}
+
+.spot-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.spot-pill {
+  border: var(--outline);
+  box-shadow: var(--shadow);
+  border-radius: 999px;
+  background: var(--cream);
+  font-family: var(--round);
+  font-weight: 800;
+  font-size: 14px;
+  padding: 6px 4px 5px;
+  cursor: pointer;
+}
+
+.spot-pill.on {
+  background: var(--teal);
+  color: #fff;
+}
+
+.spot-pill.asked {
+  outline: 3px solid var(--gold);
+}
+
+.spot-asked {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.spot-note {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.nudge-btn.flip.on {
+  background: var(--teal);
+  color: #fff;
+}
+
 .choice-row {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
-  margin: 18px 12px 10px;
+  margin: 10px 12px 8px;
   position: relative;
   z-index: 2;
 }
@@ -451,7 +511,7 @@ img {
 }
 
 .place-row:last-child {
-  grid-template-columns: auto 1fr auto auto;
+  grid-template-columns: auto 1fr auto auto auto;
 }
 
 .place-label,

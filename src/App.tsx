@@ -8,11 +8,12 @@ import { StudioShop } from './components/StudioShop'
 import { TitleScreen } from './components/TitleScreen'
 import { WalkInScreen } from './components/WalkInScreen'
 import { Workbench } from './components/Workbench'
-import { ASSET_FILES, assetUrl, flashById } from './data'
+import { ASSET_FILES, assetUrl, bodySpot, flashById } from './data'
 import { loadImage } from './flashProcess'
 import { loadSave, writeSave } from './persist'
 import { scoreSession } from './scoring'
 import type {
+  BodySpotId,
   FlashId,
   Mode,
   SaveData,
@@ -30,6 +31,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode | null>(null)
   const [walkIn, setWalkIn] = useState<WalkIn | null>(null)
   const [chosen, setChosen] = useState<FlashId>('panther_rose')
+  const [spot, setSpot] = useState<BodySpotId>('arm')
   const [score, setScore] = useState<ScoreBreakdown | null>(null)
   const [snapshot, setSnapshot] = useState('')
   const [bootError, setBootError] = useState('')
@@ -44,10 +46,12 @@ export default function App() {
   const walkInRef = useRef(walkIn)
   const modeRef = useRef(mode)
   const chosenRef = useRef(chosen)
+  const spotRef = useRef(spot)
   const rushRef = useRef({ left: rushLeft, combo: rushCombo, pieces: rushPieces, score: rushScore })
   walkInRef.current = walkIn
   modeRef.current = mode
   chosenRef.current = chosen
+  spotRef.current = spot
   rushRef.current = { left: rushLeft, combo: rushCombo, pieces: rushPieces, score: rushScore }
 
   const persist = useCallback((next: SaveData) => {
@@ -130,10 +134,11 @@ export default function App() {
     unlockAudio()
     parlorAudio.click()
     const current = saveRef.current
-    const incoming = nextWalkIn(current, nextMode === 'rush')
+    const incoming = nextWalkIn(current, nextMode === 'rush', nextMode === 'rush' ? 0 : current.walkIns)
     setMode(nextMode)
     setWalkIn(incoming)
     setChosen(incoming.flash.id)
+    setSpot(incoming.spot)
     setScore(null)
     setSnapshot('')
     setStage('stamp')
@@ -168,6 +173,7 @@ export default function App() {
         coverUp: currentWalkIn.coverUp,
         chairBonus: saveRef.current.upgrades.includes('chair'),
         rushMult: currentMode === 'rush' ? rush.combo : 1,
+        spotMult: bodySpot(spotRef.current).payMult,
       })
       parlorAudio.cash()
       if (currentMode === 'rush') {
@@ -191,9 +197,10 @@ export default function App() {
           setScreen('rush-result')
           return
         }
-        const incoming = nextWalkIn({ ...current, walkIns: current.walkIns + rush.pieces + 1 }, true)
+        const incoming = nextWalkIn({ ...current, walkIns: current.walkIns + rush.pieces + 1 }, true, rush.pieces + 1)
         setWalkIn(incoming)
         setChosen(incoming.flash.id)
+        setSpot(incoming.spot)
         setScreen('walkin')
         setStage('stamp')
         return
@@ -306,10 +313,12 @@ export default function App() {
             walkIn={walkIn}
             mode={mode}
             chosen={chosen}
+            spot={spot}
             rushLeft={rushLeft}
             combo={rushCombo}
             onMute={toggleMute}
             onChoose={setChosen}
+            onSpot={setSpot}
             onStamp={beginWorkbench}
             onBack={() => {
               setMode(null)
@@ -322,10 +331,12 @@ export default function App() {
             save={save}
             walkIn={walkIn}
             flash={selectedFlash}
+            spot={spot}
             mode={mode}
             rushLeft={rushLeft}
             combo={rushCombo}
             onMute={toggleMute}
+            onSpot={setSpot}
             onDone={finishPiece}
           />
         ) : null}

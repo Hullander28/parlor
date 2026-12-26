@@ -1,7 +1,9 @@
 import { parlorAudio } from '../audio'
-import { assetUrl, INK_HEX } from '../data'
+import { assetUrl, bodySpot, INK_HEX } from '../data'
 import { loadImage, processFlashImage } from '../flashProcess'
 import type {
+  BodySpotDef,
+  BodySpotId,
   FlashDef,
   InkColor,
   ProcessedFlash,
@@ -36,6 +38,8 @@ export interface EngineHud {
   scale: number
   offsetX: number
   offsetY: number
+  flipX: boolean
+  spot: BodySpotId
 }
 
 interface Particle {
@@ -58,6 +62,7 @@ interface Sample {
 interface EngineOptions {
   canvas: HTMLCanvasElement
   flash: FlashDef
+  spot: BodySpotId
   coverUp: boolean
   flinches: boolean
   rush: boolean
@@ -83,7 +88,8 @@ export class TattooEngine {
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private opts: EngineOptions
-  private arm: HTMLImageElement | null = null
+  private skin: HTMLImageElement | null = null
+  private spot: BodySpotDef
   private flash: ProcessedFlash | null = null
   private raf = 0
   private running = false
@@ -118,7 +124,7 @@ export class TattooEngine {
 
   private base = { cx: 0, cy: 0, s: 0 }
   private doodle = { x: 0, y: 0, s: 0 }
-  private place: StencilPlacement = { offsetX: 0, offsetY: 0, rotationDeg: 0, scale: 1 }
+  private place: StencilPlacement = { offsetX: 0, offsetY: 0, rotationDeg: 0, scale: 1, flipX: false }
   private pointers = new Map<number, { x: number; y: number }>()
   private drag: { x: number; y: number; ox: number; oy: number } | null = null
   private gesture: {
@@ -154,6 +160,8 @@ export class TattooEngine {
 
   constructor(opts: EngineOptions) {
     this.opts = opts
+    this.spot = bodySpot(opts.spot)
+    this.place.scale = this.spot.defaultScale
     this.canvas = opts.canvas
     const ctx = opts.canvas.getContext('2d')
     if (!ctx) throw new Error('Canvas unsupported')
@@ -161,12 +169,13 @@ export class TattooEngine {
   }
 
   async start(): Promise<void> {
-    const [arm, flashImg] = await Promise.all([
-      loadImage(assetUrl('arm_canvas.jpg')),
+    const startedSpot = this.spot.id
+    const [skin, flashImg] = await Promise.all([
+      loadImage(assetUrl(this.spot.file)),
       loadImage(assetUrl(this.opts.flash.file)),
     ])
     if (this.disposed) return
-    this.arm = arm
+    if (this.spot.id === startedSpot) this.skin = skin
     this.flash = processFlashImage(flashImg)
     this.resize()
     this.bind()
@@ -225,7 +234,35 @@ export class TattooEngine {
 
   resetPlacement(): void {
     if (this.stage !== 'stamp') return
-    this.place = { offsetX: 0, offsetY: 0, rotationDeg: 0, scale: 1 }
+    this.place = {
+      offsetX: 0,
+      offsetY: 0,
+      rotationDeg: 0,
+      scale: this.spot.defaultScale,
+      flipX: false,
+    }
+    this.emitHud()
+  }
+
+  toggleFlip(): void {
+    if (this.stage !== 'stamp') return
+    this.place.flipX = !this.place.flipX
+    this.emitHud()
+  }
+
+  async setBodySpot(id: BodySpotId): Promise<void> {
+    if (this.stage !== 'stamp' || this.spot.id === id) return
+    const next = bodySpot(id)
+    const skin = await loadImage(assetUrl(next.file))
+    if (this.disposed || this.stage !== 'stamp') return
+    this.spot = next
+    this.skin = skin
+    this.place.offsetX = 0
+    this.place.offsetY = 0
+    this.place.scale = next.defaultScale
+    this.layoutTattoo()
+    this.clampPlacement()
+    this.rebuildMasks()
     this.emitHud()
   }
 
@@ -310,11 +347,16 @@ export class TattooEngine {
   }
 
   private layoutTattoo(): void {
-    const size = Math.min(this.cssW, this.cssH) * 0.72
-    const x = (this.cssW - size) / 2
-    const y = (this.cssH - size) / 2 + this.cssH * 0.01
-    this.doodle = { x, y, s: size }
-    this.base = { cx: x + size / 2, cy: y + size / 2, s: size }
+    const size = Math.min(this.cssW, this.cssH) * this.spot.sizeFrac
+    const cx = this.cssW * this.spot.centerX
+    const cy = this.cssH * this.spot.centerY
+    const doodleSize = Math.min(this.cssW, this.cssH) * this.spot.doodleFrac
+    this.doodle = {
+      x: this.cssW * this.spot.doodleX - doodleSize / 2,
+      y: this.cssH * this.spot.doodleY - doodleSize / 2,
+      s: doodleSize,
+    }
+    this.base = { cx, cy, s: size }
   }
 
   private frame(pop = 1): { cx: number; cy: number; size: number; rot: number } {
@@ -334,9 +376,12 @@ export class TattooEngine {
   }
 
   private clampPlacement(): void {
-    const inset = 16
-    const cx = Math.max(inset, Math.min(this.cssW - inset, this.base.cx + this.place.offsetX))
-    const cy = Math.max(inset, Math.min(this.cssH - inset, this.base.cy + this.place.offsetY))
+    const left = this.cssW * this.spot.clamp.left
+    const right = this.cssW * this.spot.clamp.right
+    const top = this.cssH * this.spot.clamp.top
+    const bottom = this.cssH * this.spot.clamp.bottom
+    const cx = Math.max(left, Math.min(right, this.base.cx + this.place.offsetX))
+    const cy = Math.max(top, Math.min(bottom, this.base.cy + this.place.offsetY))
     this.place.offsetX = cx - this.base.cx
     this.place.offsetY = cy - this.base.cy
     this.place.scale = Math.max(0.7, Math.min(1.35, this.place.scale))
@@ -347,6 +392,7 @@ export class TattooEngine {
     const f = this.frame(pop)
     ctx.translate(f.cx, f.cy)
     ctx.rotate(f.rot)
+    if (this.place.flipX) ctx.scale(-1, 1)
     ctx.drawImage(art, -f.size / 2, -f.size / 2, f.size, f.size)
   }
 
@@ -667,12 +713,12 @@ export class TattooEngine {
   private armFlinch(): void {
     if (this.flinchArmed || !this.opts.flinches) return
     this.flinchArmed = true
-    const wait = this.opts.upgrades.balm ? 2800 : 1800
+    const wait = this.opts.upgrades.balm ? this.spot.flinchWait + 1000 : this.spot.flinchWait
     window.setTimeout(() => {
       if (!this.running || this.stage === 'wipe' || this.stage === 'reveal') return
       this.flinchState = 'telegraph'
       this.flinchResolved = false
-      this.flinchTimer = this.opts.upgrades.balm ? 1.8 : 1.2
+      this.flinchTimer = this.opts.upgrades.balm ? this.spot.flinchTelegraph + 0.6 : this.spot.flinchTelegraph
       this.flinchTotal++
       parlorAudio.flinch()
     }, wait)
@@ -713,7 +759,7 @@ export class TattooEngine {
       this.flinchTimer -= dt
       if (this.flinchTimer <= 0) {
         this.flinchState = 'window'
-        this.flinchTimer = 0.6
+        this.flinchTimer = this.spot.flinchWindow
       }
     } else if (this.flinchState === 'window') {
       this.flinchTimer -= dt
@@ -748,10 +794,11 @@ export class TattooEngine {
   private draw(): void {
     const ctx = this.ctx
     ctx.clearRect(0, 0, this.cssW, this.cssH)
-    if (this.arm) this.drawCover(this.arm)
-    if (this.opts.coverUp && this.stage !== 'reveal') this.drawDoodle()
+    if (this.skin) this.drawCover(this.skin)
+    if (this.opts.coverUp && this.stage !== 'reveal' && this.stage !== 'stamp') this.drawDoodle()
     if (this.flash && this.stage === 'stamp') this.drawPlacement()
     else if (this.flash) this.drawTattoo()
+    if (this.opts.coverUp && this.stage === 'stamp') this.drawDoodle()
     if (this.smudge && this.stage !== 'reveal' && this.stage !== 'stamp') {
       ctx.drawImage(this.smudge, 0, 0, this.cssW, this.cssH)
     }
@@ -786,7 +833,7 @@ export class TattooEngine {
     const ctx = this.ctx
     const { x, y, s } = this.doodle
     ctx.save()
-    ctx.globalAlpha = this.stage === 'stamp' ? 0.55 : 0.28
+    ctx.globalAlpha = this.stage === 'stamp' ? 0.72 : 0.34
     ctx.strokeStyle = '#5b6b4a'
     ctx.fillStyle = '#6d7d58'
     ctx.lineWidth = 3
@@ -938,6 +985,7 @@ export class TattooEngine {
     const f = this.frame()
     ctx.translate(f.cx, f.cy)
     ctx.rotate(f.rot)
+    if (this.place.flipX) ctx.scale(-1, 1)
     ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
     ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
     ctx.restore()
@@ -1049,6 +1097,8 @@ export class TattooEngine {
       scale: this.place.scale,
       offsetX: this.place.offsetX,
       offsetY: this.place.offsetY,
+      flipX: this.place.flipX,
+      spot: this.spot.id,
     })
   }
 }

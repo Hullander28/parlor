@@ -19,6 +19,7 @@ export function scoreSession(opts: {
   coverUp: boolean
   chairBonus: boolean
   rushMult?: number
+  spotMult?: number
 }): ScoreBreakdown {
   const linework = clamp01(opts.stats.lineCoverage * 0.62 + opts.stats.linePrecision * 0.38)
   const shading = clamp01(opts.stats.colorCoverage)
@@ -30,7 +31,8 @@ export function scoreSession(opts: {
     linework * 0.34 + shading * 0.18 + colorPack * 0.2 + flinchDodges * 0.12 + sweetFlow * 0.16
   const stars = starsFromScore(composite)
   const rushMult = opts.rushMult ?? 1
-  const basePay = Math.round(opts.flash.basePay * opts.client.payMult * rushMult)
+  const spotMult = opts.spotMult ?? 1
+  const basePay = Math.round(opts.flash.basePay * opts.client.payMult * spotMult * rushMult)
   const tipRate = 0.08 + stars * 0.05
   let tip = Math.round(basePay * tipRate)
   if (opts.chairBonus) tip = Math.round(tip * 1.25)

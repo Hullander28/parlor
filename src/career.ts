@@ -1,4 +1,4 @@
-import { CLIENTS, FLASH } from './data'
+import { bodySpot, CLIENTS, FLASH, spotForIndex } from './data'
 import type { ClientDef, FlashDef, FlashId, SaveData, WalkIn } from './types'
 
 function pick<T>(list: T[], seed: number): T {
@@ -9,7 +9,7 @@ export function unlockedFlash(save: SaveData): FlashDef[] {
   return FLASH.filter((f) => save.unlocked.includes(f.id))
 }
 
-export function nextWalkIn(save: SaveData, rush = false): WalkIn {
+export function nextWalkIn(save: SaveData, rush = false, spotIndex = save.walkIns): WalkIn {
   const n = save.walkIns + 1
   let client: ClientDef = CLIENTS[0]
   if (rush) {
@@ -23,11 +23,13 @@ export function nextWalkIn(save: SaveData, rush = false): WalkIn {
   const pool = unlockedFlash(save)
   const flash = pick(pool, n * 7 + save.stars + (rush ? 3 : 0))
   const coverUp = !rush && (n === 3 || (n > 3 && n % 4 === 0))
-  const request = coverUp
+  const spot = bodySpot(spotForIndex(spotIndex))
+  const spoken = coverUp
     ? 'Cover-up special—ink right over this old doodle. 1.5× if you bury it clean.'
     : client.quotes[n % client.quotes.length]
+  const request = `${spot.label} — ${spoken}`
 
-  return { client, flash, coverUp, request }
+  return { client, flash, coverUp, request, spot: spot.id }
 }
 
 export function flashChoices(save: SaveData, requested: FlashId): FlashDef[] {

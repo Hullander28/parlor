@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
+import { bodySpot } from '../data'
 import { TattooEngine, type EngineHud } from '../engine/tattooEngine'
 import { hasUpgrade } from '../persist'
 import { Hud } from './Hud'
-import type { FlashDef, InkColor, Mode, SaveData, WalkIn, WorkStats } from '../types'
+import { SpotPicker } from './SpotPicker'
+import type { BodySpotId, FlashDef, InkColor, Mode, SaveData, WalkIn, WorkStats } from '../types'
 
 interface Props {
   save: SaveData
   walkIn: WalkIn
   flash: FlashDef
+  spot: BodySpotId
   mode: Mode
   rushLeft?: number
   combo?: number
   onMute: () => void
+  onSpot: (id: BodySpotId) => void
   onDone: (stats: WorkStats, snapshot: string) => void
 }
 
@@ -33,6 +37,8 @@ const EMPTY_HUD: EngineHud = {
   scale: 1,
   offsetX: 0,
   offsetY: 0,
+  flipX: false,
+  spot: 'arm',
 }
 
 function formatDeg(deg: number): string {
@@ -41,7 +47,7 @@ function formatDeg(deg: number): string {
   return `${rounded}°`
 }
 
-export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, onDone }: Props) {
+export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, onMute, onSpot, onDone }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const engineRef = useRef<TattooEngine | null>(null)
   const onDoneRef = useRef(onDone)
@@ -58,6 +64,7 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
     const engine = new TattooEngine({
       canvas,
       flash,
+      spot,
       coverUp: walkIn.coverUp,
       flinches: walkIn.client.flinches && mode === 'career',
       rush: mode === 'rush',
@@ -84,6 +91,10 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
     // Restart only when the piece identity or machine upgrades change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flash.id, mode, walkIn.client.flinches, walkIn.coverUp, upgradeKey])
+
+  useEffect(() => {
+    void engineRef.current?.setBodySpot(spot)
+  }, [spot])
 
   const colors: InkColor[] = ['black', 'crimson', 'teal', 'gold']
   const used = flash.colors
@@ -114,6 +125,8 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
       data-scale={hud.scale.toFixed(3)}
       data-ox={hud.offsetX.toFixed(1)}
       data-oy={hud.offsetY.toFixed(1)}
+      data-flip={hud.flipX ? '1' : '0'}
+      data-spot={hud.spot}
     >
       <Hud
         save={save}
@@ -125,7 +138,7 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
           {stageLabel}
         </div>
         <div className="tiny">
-          {walkIn.client.name} · {flash.name}
+          {walkIn.client.name} · {flash.name} · {bodySpot(spot).label}
           {walkIn.coverUp ? ' · COVER-UP' : ''}
           {hud.ink < 0.12 ? ' · DIP AN INK CAP' : ''}
         </div>
@@ -153,6 +166,9 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
           </div>
         ) : null}
       </div>
+      {placing ? (
+        <SpotPicker requested={walkIn.spot} selected={spot} onSelect={onSpot} />
+      ) : null}
       {placing ? (
         <div className="place-panel" data-testid="place-panel">
           <div className="place-row">
@@ -204,6 +220,15 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
             <span className="place-readout" data-testid="size-readout">
               {hud.scale.toFixed(2)}×
             </span>
+            <button
+              className={`nudge-btn flip ${hud.flipX ? 'on' : ''}`}
+              data-testid="stencil-flip"
+              type="button"
+              aria-pressed={hud.flipX}
+              onClick={() => engineRef.current?.toggleFlip()}
+            >
+              ⇄ Flip
+            </button>
             <button
               className="nudge-btn reset"
               data-testid="placement-reset"

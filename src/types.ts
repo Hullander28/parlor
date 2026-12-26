@@ -14,6 +14,8 @@ export type Stage = 'stamp' | 'linework' | 'shader' | 'wipe' | 'reveal'
 
 export type ClientId = 'skater' | 'biker' | 'vip'
 
+export type BodySpotId = 'arm' | 'back' | 'leg'
+
 export type FlashId =
   | 'panther_rose'
   | 'dagger_rose'
@@ -81,6 +83,7 @@ export interface WalkIn {
   flash: FlashDef
   coverUp: boolean
   request: string
+  spot: BodySpotId
 }
 
 export interface ScoreBreakdown {
@@ -112,6 +115,26 @@ export interface StencilPlacement {
   offsetY: number
   rotationDeg: number
   scale: number
+  flipX: boolean
+}
+
+export interface BodySpotDef {
+  id: BodySpotId
+  file: string
+  label: string
+  short: string
+  payMult: number
+  centerX: number
+  centerY: number
+  sizeFrac: number
+  defaultScale: number
+  clamp: { left: number; right: number; top: number; bottom: number }
+  doodleX: number
+  doodleY: number
+  doodleFrac: number
+  flinchWait: number
+  flinchTelegraph: number
+  flinchWindow: number
 }
 
 export interface ProcessedFlash {

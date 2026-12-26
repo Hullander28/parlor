@@ -1,8 +1,10 @@
-import type { ClientDef, FlashDef, FlashId, InkColor, UpgradeDef } from './types'
+import type { BodySpotDef, BodySpotId, ClientDef, FlashDef, FlashId, InkColor, UpgradeDef } from './types'
 
 export const ASSET_FILES = [
   'bg_lobby.jpg',
   'arm_canvas.jpg',
+  'back_canvas.jpg',
+  'leg_canvas.jpg',
   'client_skater.jpg',
   'client_biker.jpg',
   'client_vip.jpg',
@@ -166,6 +168,75 @@ export const INK_HEX: Record<InkColor, string> = {
   crimson: '#E03131',
   teal: '#1CA8A0',
   gold: '#F5B82E',
+}
+
+export const BODY_SPOTS: BodySpotDef[] = [
+  {
+    id: 'arm',
+    file: 'arm_canvas.jpg',
+    label: 'FOREARM',
+    short: 'Arm',
+    payMult: 1,
+    centerX: 0.5,
+    centerY: 0.5,
+    sizeFrac: 0.72,
+    defaultScale: 1,
+    clamp: { left: 0.16, right: 0.84, top: 0.38, bottom: 0.62 },
+    doodleX: 0.5,
+    doodleY: 0.5,
+    doodleFrac: 0.42,
+    flinchWait: 1800,
+    flinchTelegraph: 1.2,
+    flinchWindow: 0.6,
+  },
+  {
+    id: 'back',
+    file: 'back_canvas.jpg',
+    label: 'UPPER BACK',
+    short: 'Back',
+    payMult: 1.4,
+    centerX: 0.5,
+    centerY: 0.4,
+    sizeFrac: 0.5,
+    defaultScale: 0.92,
+    clamp: { left: 0.4, right: 0.6, top: 0.32, bottom: 0.52 },
+    doodleX: 0.5,
+    doodleY: 0.42,
+    doodleFrac: 0.4,
+    flinchWait: 1600,
+    flinchTelegraph: 0.8,
+    flinchWindow: 0.55,
+  },
+  {
+    id: 'leg',
+    file: 'leg_canvas.jpg',
+    label: 'LOWER LEG',
+    short: 'Leg',
+    payMult: 1.2,
+    centerX: 0.4,
+    centerY: 0.34,
+    sizeFrac: 0.5,
+    defaultScale: 0.82,
+    clamp: { left: 0.28, right: 0.56, top: 0.22, bottom: 0.48 },
+    doodleX: 0.4,
+    doodleY: 0.34,
+    doodleFrac: 0.46,
+    flinchWait: 1500,
+    flinchTelegraph: 1.05,
+    flinchWindow: 0.42,
+  },
+]
+
+export const SPOT_ORDER: BodySpotId[] = ['arm', 'back', 'leg']
+
+export function bodySpot(id: BodySpotId): BodySpotDef {
+  const found = BODY_SPOTS.find((spot) => spot.id === id)
+  if (!found) throw new Error(`Unknown body spot ${id}`)
+  return found
+}
+
+export function spotForIndex(index: number): BodySpotId {
+  return SPOT_ORDER[Math.abs(index) % SPOT_ORDER.length]
 }
 
 export const STARTING_UNLOCKS: FlashId[] = ['panther_rose', 'dagger_rose']
