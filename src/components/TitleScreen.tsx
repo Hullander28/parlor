@@ -9,9 +9,10 @@ interface Props {
   onRush: () => void
   onFlash: () => void
   onShop: () => void
+  onPortfolio: () => void
 }
 
-export function TitleScreen({ save, onMute, onPlay, onRush, onFlash, onShop }: Props) {
+export function TitleScreen({ save, onMute, onPlay, onRush, onFlash, onShop, onPortfolio }: Props) {
   return (
     <div className="screen" data-testid="title-screen">
       <img className="bg-cover" src={assetUrl('bg_lobby.jpg')} alt="Sunlit Parlor lobby" />
@@ -33,9 +34,14 @@ export function TitleScreen({ save, onMute, onPlay, onRush, onFlash, onShop }: P
         <button className="comic-btn gold" data-testid="flash-book" onClick={onFlash}>
           FLASH BOOK
         </button>
-        <button className="comic-btn deep" data-testid="studio-shop" onClick={onShop}>
-          STUDIO
-        </button>
+        <div className="title-row">
+          <button className="comic-btn cream" data-testid="portfolio" onClick={onPortfolio}>
+            PORTFOLIO
+          </button>
+          <button className="comic-btn deep" data-testid="studio-shop" onClick={onShop}>
+            STUDIO
+          </button>
+        </div>
       </div>
     </div>
   )

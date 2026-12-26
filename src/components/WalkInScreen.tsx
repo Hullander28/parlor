@@ -1,5 +1,5 @@
-import { flashChoices } from '../career'
-import { assetUrl, bodySpot } from '../data'
+import { flashChoices, toneLabel } from '../career'
+import { assetUrl, bodySpot, inkById } from '../data'
 import { Hud } from './Hud'
 import { SpotPicker } from './SpotPicker'
 import type { BodySpotId, FlashDef, FlashId, Mode, SaveData, WalkIn } from '../types'
@@ -36,7 +36,7 @@ export function WalkInScreen({
   const choices: FlashDef[] = flashChoices(save, walkIn.flash.id)
   const asked = bodySpot(walkIn.spot)
   return (
-    <div className="screen" data-testid="walkin-screen">
+    <div className="screen walkin" data-testid="walkin-screen">
       <img className="bg-cover" src={assetUrl('bg_lobby.jpg')} alt="" />
       <div className="scrim" />
       <Hud
@@ -49,10 +49,21 @@ export function WalkInScreen({
       </div>
       <div className="speech" data-testid="speech-bubble">
         <strong>{walkIn.client.name}</strong> — {walkIn.request}
-        <div className="spot-badge" data-testid="spot-badge">
-          {asked.label} · {asked.payMult.toFixed(1)}×
+        <div className="badge-row">
+          <div className="spot-badge" data-testid="spot-badge">
+            {asked.label} · {asked.payMult.toFixed(1)}×
+          </div>
+          <div className="tone-badge" data-testid="tone-badge">
+            {toneLabel(walkIn.tone)}
+          </div>
+          {walkIn.requestedInk ? (
+            <div className="ink-request" data-testid="ink-request">
+              Requested: {inkById(walkIn.requestedInk).name}
+            </div>
+          ) : null}
+          {walkIn.preview ? <div className="cover-badge">VIP PREVIEW · 1.25× PAY</div> : null}
+          {walkIn.coverUp ? <div className="cover-badge">COVER-UP SPECIAL · 1.5× PAY</div> : null}
         </div>
-        {walkIn.coverUp ? <div className="cover-badge">COVER-UP SPECIAL · 1.5× PAY</div> : null}
       </div>
       <SpotPicker requested={walkIn.spot} selected={spot} onSelect={onSpot} />
       <div className="choice-row">
@@ -65,6 +76,7 @@ export function WalkInScreen({
           >
             <img src={assetUrl(flash.file)} alt={flash.name} />
             <h3>{flash.name}</h3>
+            {!save.unlocked.includes(flash.id) ? <div className="meta">VIP PREVIEW</div> : null}
           </button>
         ))}
       </div>

@@ -1,3 +1,4 @@
+import { INKS } from './data'
 import type { InkColor, ProcessedFlash } from './types'
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement {
@@ -11,10 +12,31 @@ function luminance(r: number, g: number, b: number): number {
   return 0.299 * r + 0.587 * g + 0.114 * b
 }
 
+function hexRgb(hex: string): [number, number, number] {
+  const n = Number.parseInt(hex.slice(1), 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+const INK_RGB = INKS.map((ink) => ({ id: ink.id, rgb: hexRgb(ink.hex) }))
+
+function nearestInk(r: number, g: number, b: number): InkColor {
+  let best: InkColor = 'black'
+  let bestDist = Infinity
+  for (const ink of INK_RGB) {
+    const dr = r - ink.rgb[0]
+    const dg = g - ink.rgb[1]
+    const db = b - ink.rgb[2]
+    const dist = dr * dr + dg * dg + db * db
+    if (dist < bestDist) {
+      bestDist = dist
+      best = ink.id
+    }
+  }
+  return best
+}
+
 function detectColors(data: Uint8ClampedArray): InkColor[] {
-  let crimson = 0
-  let teal = 0
-  let gold = 0
+  const counts = new Map<InkColor, number>()
   let total = 0
   for (let i = 0; i < data.length; i += 16) {
     const a = data[i + 3]
@@ -24,14 +46,15 @@ function detectColors(data: Uint8ClampedArray): InkColor[] {
     const b = data[i + 2]
     total++
     if (r < 70 && g < 70 && b < 70) continue
-    else if (r > 140 && g < 110 && b < 110) crimson++
-    else if (g > 90 && b > 80 && r < 120) teal++
-    else if (r > 160 && g > 120 && b < 110) gold++
+    const ink = nearestInk(r, g, b)
+    if (ink === 'black' || ink === 'white') continue
+    counts.set(ink, (counts.get(ink) ?? 0) + 1)
   }
   const used: InkColor[] = ['black']
-  if (crimson / Math.max(1, total) > 0.03) used.push('crimson')
-  if (teal / Math.max(1, total) > 0.03) used.push('teal')
-  if (gold / Math.max(1, total) > 0.03) used.push('gold')
+  for (const ink of INKS) {
+    if (ink.id === 'black') continue
+    if ((counts.get(ink.id) ?? 0) / Math.max(1, total) > 0.03) used.push(ink.id)
+  }
   return used
 }
 

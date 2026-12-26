@@ -81,6 +81,24 @@ export function PayoutScreen({
             <span>${score.coverBonus}</span>
           </div>
         ) : null}
+        {score.previewBonus > 0 ? (
+          <div>
+            <span>VIP Preview</span>
+            <span>${score.previewBonus}</span>
+          </div>
+        ) : null}
+        {score.flowBonus > 0 ? (
+          <div data-testid="flow-bonus-line">
+            <span>Flow Bonus +15%</span>
+            <span>${score.flowBonus}</span>
+          </div>
+        ) : null}
+        {score.pigmentBonus > 0 ? (
+          <div data-testid="pigment-bonus-line">
+            <span>Pro Pigment Tip +{Math.round(score.pigmentRate * 100)}%</span>
+            <span>${score.pigmentBonus}</span>
+          </div>
+        ) : null}
         <div>
           <span>Total</span>
           <span>${score.total}</span>
@@ -89,7 +107,7 @@ export function PayoutScreen({
       <div className="speech">{score.quote}</div>
       <div className="payout-actions">
         <button className="comic-btn teal" data-testid="save-portfolio" onClick={onSave}>
-          SAVE TO PORTFOLIO
+          {score.stars >= 4 ? 'SAVED TO PORTFOLIO' : 'SAVE TO PORTFOLIO'}
         </button>
         <button className="comic-btn crimson" data-testid="next-walkin" onClick={onNext}>
           NEXT CLIENT

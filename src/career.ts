@@ -1,4 +1,4 @@
-import { bodySpot, CLIENTS, FLASH, spotForIndex } from './data'
+import { bodySpot, CLIENTS, FLASH, inkById, PRO_INKS, skinTone, spotForIndex, toneForIndex } from './data'
 import type { ClientDef, FlashDef, FlashId, SaveData, WalkIn } from './types'
 
 function pick<T>(list: T[], seed: number): T {
@@ -20,21 +20,42 @@ export function nextWalkIn(save: SaveData, rush = false, spotIndex = save.walkIn
     client = n % 2 === 0 ? CLIENTS[1] : CLIENTS[0]
   }
 
-  const pool = unlockedFlash(save)
-  const flash = pick(pool, n * 7 + save.stars + (rush ? 3 : 0))
-  const coverUp = !rush && (n === 3 || (n > 3 && n % 4 === 0))
+  const unlocked = unlockedFlash(save)
+  const locked = FLASH.filter((piece) => !save.unlocked.includes(piece.id))
+  const preview = locked.length > 0 && (client.id === 'vip' ? n % 2 === 0 : n % 5 === 0)
+  const pool = preview ? locked : unlocked
+  const flash = pick(pool.length ? pool : unlocked, n * 7 + save.stars + (rush ? 3 : 0))
+  const coverUp = !rush && !preview && (n === 3 || (n > 3 && n % 4 === 0))
   const spot = bodySpot(spotForIndex(spotIndex))
-  const spoken = coverUp
-    ? 'Cover-up special—ink right over this old doodle. 1.5× if you bury it clean.'
-    : client.quotes[n % client.quotes.length]
-  const request = `${spot.label} — ${spoken}`
+  const tone = toneForIndex(rush ? save.walkIns + spotIndex : save.walkIns)
+  const requestedInk = n % 3 === 0 ? PRO_INKS[n % PRO_INKS.length].id : null
+  const spoken = preview
+    ? `VIP preview—bring me ${flash.name}. Premium chair rate if you nail the flash.`
+    : coverUp
+      ? 'Cover-up special—ink right over this old doodle. 1.5× if you bury it clean.'
+      : client.quotes[n % client.quotes.length]
+  const inkLine = requestedInk ? ` Requested: ${inkById(requestedInk).name}.` : ''
+  const request = `${spot.label} — ${spoken}${inkLine}`
 
-  return { client, flash, coverUp, request, spot: spot.id }
+  return {
+    client,
+    flash,
+    coverUp,
+    request,
+    spot: spot.id,
+    tone,
+    requestedInk,
+    preview,
+  }
 }
 
 export function flashChoices(save: SaveData, requested: FlashId): FlashDef[] {
   const pool = unlockedFlash(save)
-  const requestedDef = pool.find((f) => f.id === requested) ?? pool[0]
+  const requestedDef = FLASH.find((f) => f.id === requested) ?? pool[0]
   const rest = pool.filter((f) => f.id !== requestedDef.id)
   return [requestedDef, ...rest].slice(0, 3)
+}
+
+export function toneLabel(id: WalkIn['tone']): string {
+  return skinTone(id).label
 }

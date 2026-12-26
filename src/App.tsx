@@ -3,19 +3,34 @@ import { parlorAudio } from './audio'
 import { nextWalkIn } from './career'
 import { FlashBook } from './components/FlashBook'
 import { PayoutScreen } from './components/PayoutScreen'
+import { PortfolioScreen } from './components/PortfolioScreen'
 import { RushResult } from './components/RushResult'
 import { StudioShop } from './components/StudioShop'
 import { TitleScreen } from './components/TitleScreen'
 import { WalkInScreen } from './components/WalkInScreen'
 import { Workbench } from './components/Workbench'
-import { ASSET_FILES, assetUrl, bodySpot, flashById } from './data'
+import {
+  ASSET_FILES,
+  assetUrl,
+  bodySpot,
+  chapterFlash,
+  chapterPackCost,
+  flashById,
+  inkById,
+  PIGMENT_CASE_COST,
+  PRO_INKS,
+} from './data'
 import { loadImage } from './flashProcess'
-import { loadSave, writeSave } from './persist'
+import { loadSave, rememberPolaroid, writeSave } from './persist'
 import { scoreSession } from './scoring'
+import { polaroidFromSnapshot } from './skinTone'
 import type {
   BodySpotId,
+  FlashChapterId,
   FlashId,
+  InkColor,
   Mode,
+  PortfolioEntry,
   SaveData,
   ScoreBreakdown,
   Screen,
@@ -41,6 +56,8 @@ export default function App() {
   const [rushCombo, setRushCombo] = useState(1)
   const [rushBest, setRushBest] = useState(1)
   const [stage, setStage] = useState<Stage | null>(null)
+  const [shopInk, setShopInk] = useState<InkColor | null>(null)
+  const [inspect, setInspect] = useState<PortfolioEntry | null>(null)
   const saveRef = useRef(save)
   saveRef.current = save
   const walkInRef = useRef(walkIn)
@@ -159,6 +176,29 @@ export default function App() {
     setStage('stamp')
   }
 
+  const storePolaroid = useCallback(
+    async (breakdown: ScoreBreakdown, shot: string, flashId: FlashId, force = false) => {
+      if (!force && breakdown.stars < 4) return
+      const currentWalkIn = walkInRef.current
+      if (!currentWalkIn) return
+      const thumb = await polaroidFromSnapshot(shot)
+      const flash = flashById(flashId)
+      const entry: PortfolioEntry = {
+        flashId,
+        name: flash.name,
+        stars: breakdown.stars,
+        pay: breakdown.total,
+        thumb,
+        at: Date.now(),
+        spot: spotRef.current,
+        tone: currentWalkIn.tone,
+      }
+      const current = saveRef.current
+      persist({ ...current, portfolio: rememberPolaroid(current.portfolio, entry) })
+    },
+    [persist],
+  )
+
   const finishPiece = useCallback(
     (stats: WorkStats, shot: string) => {
       const currentWalkIn = walkInRef.current
@@ -174,6 +214,8 @@ export default function App() {
         chairBonus: saveRef.current.upgrades.includes('chair'),
         rushMult: currentMode === 'rush' ? rush.combo : 1,
         spotMult: bodySpot(spotRef.current).payMult,
+        preview: currentWalkIn.preview && chosenRef.current === currentWalkIn.flash.id,
+        requestedInk: currentWalkIn.requestedInk,
       })
       parlorAudio.cash()
       if (currentMode === 'rush') {
@@ -193,6 +235,7 @@ export default function App() {
             [flash.id]: Math.max(current.mastery[flash.id] ?? 0, breakdown.stars),
           },
         })
+        void storePolaroid(breakdown, shot, flash.id)
         if (rush.left <= 0) {
           setScreen('rush-result')
           return
@@ -220,8 +263,9 @@ export default function App() {
       setSnapshot(shot)
       setScreen('payout')
       setStage('reveal')
+      void storePolaroid(breakdown, shot, flash.id)
     },
-    [persist],
+    [persist, storePolaroid],
   )
 
   const collectPayout = (go: Screen | 'next') => {
@@ -233,14 +277,7 @@ export default function App() {
   const savePortfolio = () => {
     if (!score || !snapshot) return
     parlorAudio.click()
-    const current = saveRef.current
-    persist({
-      ...current,
-      portfolio: [
-        { flashId: chosen, stars: score.stars, pay: score.total, thumb: snapshot, at: Date.now() },
-        ...current.portfolio,
-      ].slice(0, 12),
-    })
+    void storePolaroid(score, snapshot, chosen, true)
   }
 
   const unlockFlash = (id: FlashId) => {
@@ -262,6 +299,39 @@ export default function App() {
       ...save,
       cash: save.cash - itemCost,
       upgrades: [...save.upgrades, id],
+    })
+  }
+
+  const buyInk = (id: InkColor) => {
+    const ink = inkById(id)
+    if (!ink.pro || save.unlockedInks.includes(id) || save.cash < ink.cost) return
+    parlorAudio.cash()
+    persist({
+      ...save,
+      cash: save.cash - ink.cost,
+      unlockedInks: [...save.unlockedInks, id],
+    })
+  }
+
+  const buyPigmentCase = () => {
+    if (PRO_INKS.every((ink) => save.unlockedInks.includes(ink.id)) || save.cash < PIGMENT_CASE_COST) return
+    parlorAudio.cash()
+    persist({
+      ...save,
+      cash: save.cash - PIGMENT_CASE_COST,
+      unlockedInks: Array.from(new Set([...save.unlockedInks, ...PRO_INKS.map((ink) => ink.id)])),
+    })
+  }
+
+  const buyPack = (chapter: FlashChapterId) => {
+    const cost = chapterPackCost(chapter, save.unlocked)
+    const missing = chapterFlash(chapter).filter((piece) => !save.unlocked.includes(piece.id))
+    if (!missing.length || save.cash < cost) return
+    parlorAudio.cash()
+    persist({
+      ...save,
+      cash: save.cash - cost,
+      unlocked: [...save.unlocked, ...missing.map((piece) => piece.id)],
     })
   }
 
@@ -287,7 +357,13 @@ export default function App() {
             }}
             onShop={() => {
               parlorAudio.click()
+              setShopInk(null)
               setScreen('shop')
+            }}
+            onPortfolio={() => {
+              parlorAudio.click()
+              setInspect(null)
+              setScreen('portfolio')
             }}
           />
         ) : null}
@@ -302,9 +378,27 @@ export default function App() {
         {screen === 'shop' ? (
           <StudioShop
             save={save}
+            focusInk={shopInk}
             onMute={toggleMute}
             onBack={() => setScreen('title')}
             onBuy={buyUpgrade}
+            onBuyInk={buyInk}
+            onBuyCase={buyPigmentCase}
+            onBuyPack={buyPack}
+          />
+        ) : null}
+        {screen === 'portfolio' ? (
+          <PortfolioScreen
+            save={save}
+            selected={inspect}
+            onMute={toggleMute}
+            onBack={() => setScreen('title')}
+            onOpen={setInspect}
+            onClose={() => setInspect(null)}
+            onDelete={(at) => {
+              persist({ ...save, portfolio: save.portfolio.filter((entry) => entry.at !== at) })
+              setInspect(null)
+            }}
           />
         ) : null}
         {screen === 'walkin' && walkIn && mode ? (
@@ -337,6 +431,7 @@ export default function App() {
             combo={rushCombo}
             onMute={toggleMute}
             onSpot={setSpot}
+            onBuyInk={buyInk}
             onDone={finishPiece}
           />
         ) : null}

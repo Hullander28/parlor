@@ -1,9 +1,13 @@
 import puppeteer from 'puppeteer-core'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readdirSync } from 'node:fs'
 
 const BASE = process.env.PARLOR_URL ?? 'http://127.0.0.1:4173'
 const OUT = '/tmp/parlor-smoke'
 mkdirSync(OUT, { recursive: true })
+
+const FLASH_ASSETS = readdirSync(new URL('../public/assets', import.meta.url))
+  .filter((file) => file.startsWith('flash_') && file.endsWith('.jpg'))
+  .sort()
 
 const ASSETS = [
   'bg_lobby.jpg',
@@ -13,12 +17,7 @@ const ASSETS = [
   'client_skater.jpg',
   'client_biker.jpg',
   'client_vip.jpg',
-  'flash_panther_rose.jpg',
-  'flash_dagger_rose.jpg',
-  'flash_eagle_banner.jpg',
-  'flash_koi_sakura.jpg',
-  'flash_stag_pines.jpg',
-  'flash_serpent_dagger.jpg',
+  ...FLASH_ASSETS,
 ]
 
 function sleep(ms) {
@@ -164,7 +163,7 @@ async function finishPiece(page, label) {
   await page.click('[data-testid="ink-crimson"]')
   for (let pass = 0; pass < 5; pass++) {
     await sweepCanvas(page, { dipEvery: 6 })
-    await page.click('[data-testid="ink-teal"]').catch(() => {})
+    await page.click('[data-testid="ink-emerald"]').catch(() => {})
     await sweepCanvas(page, { dipEvery: 6 })
     const color = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-color')))
     const canWipe = await page.$('[data-testid="wipe-reveal"]:not([disabled])')
@@ -225,6 +224,8 @@ async function main() {
   })
 
   await page.goto(BASE, { waitUntil: 'networkidle0' })
+  await page.evaluate(() => localStorage.clear())
+  await page.reload({ waitUntil: 'networkidle0' })
   await page.waitForSelector('[data-testid="title-screen"]', { timeout: 15000 })
   await shot(page, '01-title')
 
@@ -246,7 +247,16 @@ async function main() {
   await page.waitForSelector('[data-testid="flashbook-screen"]')
   await shot(page, '02-flashbook')
   const flashCount = await page.$$eval('[data-testid^="flash-card-"]', (els) => els.length)
-  if (flashCount !== 6) throw new Error(`Expected 6 flash cards, got ${flashCount}`)
+  if (flashCount !== 60) throw new Error(`Expected 60 flash cards, got ${flashCount}`)
+  const flashBadge = await page.$eval('[data-testid="flash-count"]', (el) => el.textContent || '')
+  if (!flashBadge.includes('8 / 60')) throw new Error(`Expected starter badge 8 / 60, got ${flashBadge}`)
+  const chapterTabs = await page.$$eval('.chapter-tab', (els) => els.length)
+  if (chapterTabs !== 7) throw new Error(`Expected All + 6 chapter tabs, got ${chapterTabs}`)
+  if (FLASH_ASSETS.length !== 60) throw new Error(`Expected 60 flash files, got ${FLASH_ASSETS.length}`)
+  await page.click('[data-testid="chapter-japanese"]')
+  const japaneseCount = await page.$$eval('[data-testid^="flash-card-"]', (els) => els.length)
+  if (japaneseCount !== 10) throw new Error(`Japanese chapter should show 10 pieces, got ${japaneseCount}`)
+  await page.click('[data-testid="chapter-all"]')
   await page.click('[data-testid="flash-back"]')
   await page.waitForSelector('[data-testid="title-screen"]')
 
@@ -255,7 +265,17 @@ async function main() {
   await shot(page, '03-shop')
   const upgradeCount = await page.$$eval('[data-testid^="upgrade-"]', (els) => els.length)
   if (upgradeCount !== 5) throw new Error(`Expected 5 upgrades, got ${upgradeCount}`)
+  const packCount = await page.$$eval('[data-testid^="pack-"]', (els) => els.length)
+  if (packCount !== 6) throw new Error(`Expected 6 chapter packs, got ${packCount}`)
+  const inkShopCount = await page.$$eval('[data-testid^="ink-shop-"]', (els) => els.length)
+  if (inkShopCount !== 8) throw new Error(`Expected 8 pro inks, got ${inkShopCount}`)
   await page.click('[data-testid="shop-back"]')
+  await page.waitForSelector('[data-testid="title-screen"]')
+
+  await page.click('[data-testid="portfolio"]')
+  await page.waitForSelector('[data-testid="portfolio-screen"]')
+  await shot(page, '03b-portfolio')
+  await page.click('[data-testid="portfolio-back"]')
   await page.waitForSelector('[data-testid="title-screen"]')
 
   await page.click('[data-testid="weekend-rush"]')
@@ -269,16 +289,45 @@ async function main() {
   await shot(page, '05-walkin')
   const firstBadge = await page.$eval('[data-testid="spot-badge"]', (el) => el.textContent || '')
   if (!firstBadge.includes('FOREARM')) throw new Error(`First walk-in should be forearm, got ${firstBadge}`)
+  const toneBadge = await page.$eval('[data-testid="tone-badge"]', (el) => el.textContent || '')
+  if (!toneBadge.trim()) throw new Error('Walk-in tone badge missing')
   await page.click('[data-testid="stamp-stencil"]')
   await page.waitForSelector('[data-testid="workbench-screen"]')
   await shot(page, '06-place')
+  const flowReady = await page.$('[data-testid="flow-bonus"]')
+  if (!flowReady) throw new Error('Flow zone pill missing')
+  const flowOn = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-flow'))
+  if (flowOn !== '1') throw new Error(`Default forearm placement should sit in the flow zone, got ${flowOn}`)
   await placeStencil(page, { rotate: 35, scale: 1.12, drag: true })
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'linework',
+    8000,
+    'linework after stamp',
+  )
+  const trayCount = await page.$$eval('[data-testid="ink-tray"] .ink-cap', (els) => els.length)
+  if (trayCount !== 12) throw new Error(`Expected 12 ink caps, got ${trayCount}`)
+  const lockedTeal = await page.$('[data-testid="ink-teal"].locked')
+  if (!lockedTeal) throw new Error('Pro teal ink should start locked in the tray')
   await finishPiece(page, 'arm')
   await shot(page, '10-payout')
   const stars = await page.$$eval('[data-testid="star-row"] .star.on', (els) => els.length)
   if (stars < 1) throw new Error('No stars on payout')
   const cash = await page.$eval('[data-testid="cash-pill"]', (el) => Number((el.textContent || '').replace(/[^0-9]/g, '')))
   if (!(cash > 0)) throw new Error(`Payout cash did not update, got ${cash}`)
+  if (stars >= 4) {
+    await waitFor(
+      page,
+      async () =>
+        page.evaluate(() => {
+          const raw = localStorage.getItem('parlor-save-v1')
+          const parsed = raw ? JSON.parse(raw) : { portfolio: [] }
+          return Array.isArray(parsed.portfolio) && parsed.portfolio.length > 0
+        }),
+      6000,
+      'portfolio polaroid',
+    )
+  }
 
   await page.click('[data-testid="next-walkin"]')
   await page.waitForSelector('[data-testid="walkin-screen"]')

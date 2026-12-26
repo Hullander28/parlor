@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { bodySpot } from '../data'
+import { bodySpot, INKS, inkById, skinTone } from '../data'
 import { TattooEngine, type EngineHud } from '../engine/tattooEngine'
 import { hasUpgrade } from '../persist'
 import { Hud } from './Hud'
@@ -16,6 +16,7 @@ interface Props {
   combo?: number
   onMute: () => void
   onSpot: (id: BodySpotId) => void
+  onBuyInk: (id: InkColor) => void
   onDone: (stats: WorkStats, snapshot: string) => void
 }
 
@@ -39,6 +40,7 @@ const EMPTY_HUD: EngineHud = {
   offsetY: 0,
   flipX: false,
   spot: 'arm',
+  flowBonus: false,
 }
 
 function formatDeg(deg: number): string {
@@ -47,14 +49,28 @@ function formatDeg(deg: number): string {
   return `${rounded}°`
 }
 
-export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, onMute, onSpot, onDone }: Props) {
+export function Workbench({
+  save,
+  walkIn,
+  flash,
+  spot,
+  mode,
+  rushLeft,
+  combo,
+  onMute,
+  onSpot,
+  onBuyInk,
+  onDone,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const engineRef = useRef<TattooEngine | null>(null)
   const onDoneRef = useRef(onDone)
   const [hud, setHud] = useState<EngineHud>(EMPTY_HUD)
   const [ready, setReady] = useState(false)
+  const [previewInk, setPreviewInk] = useState<InkColor | null>(null)
   onDoneRef.current = onDone
   const upgradeKey = save.upgrades.join(',')
+  const inkKey = save.unlockedInks.join(',')
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -65,6 +81,8 @@ export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, on
       canvas,
       flash,
       spot,
+      skinTone: walkIn.tone,
+      unlockedInks: save.unlockedInks,
       coverUp: walkIn.coverUp,
       flinches: walkIn.client.flinches && mode === 'career',
       rush: mode === 'rush',
@@ -90,14 +108,16 @@ export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, on
     }
     // Restart only when the piece identity or machine upgrades change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flash.id, mode, walkIn.client.flinches, walkIn.coverUp, upgradeKey])
+  }, [flash.id, mode, walkIn.client.flinches, walkIn.coverUp, walkIn.tone, upgradeKey])
 
   useEffect(() => {
     void engineRef.current?.setBodySpot(spot)
   }, [spot])
 
-  const colors: InkColor[] = ['black', 'crimson', 'teal', 'gold']
-  const used = flash.colors
+  useEffect(() => {
+    engineRef.current?.setUnlockedInks(save.unlockedInks)
+  }, [inkKey, save.unlockedInks])
+
   const placing = hud.stage === 'stamp'
   const stageLabel =
     hud.stage === 'stamp'
@@ -111,6 +131,7 @@ export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, on
           : hud.stage === 'wipe'
             ? 'WIPE'
             : 'REVEAL'
+  const preview = previewInk ? inkById(previewInk) : null
 
   return (
     <div
@@ -127,6 +148,8 @@ export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, on
       data-oy={hud.offsetY.toFixed(1)}
       data-flip={hud.flipX ? '1' : '0'}
       data-spot={hud.spot}
+      data-flow={hud.flowBonus ? '1' : '0'}
+      data-tone={walkIn.tone}
     >
       <Hud
         save={save}
@@ -138,8 +161,9 @@ export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, on
           {stageLabel}
         </div>
         <div className="tiny">
-          {walkIn.client.name} · {flash.name} · {bodySpot(spot).label}
+          {walkIn.client.name} · {flash.name} · {bodySpot(spot).label} · {skinTone(walkIn.tone).label}
           {walkIn.coverUp ? ' · COVER-UP' : ''}
+          {walkIn.requestedInk ? ` · Requested: ${inkById(walkIn.requestedInk).name}` : ''}
           {hud.ink < 0.12 ? ' · DIP AN INK CAP' : ''}
         </div>
       </div>
@@ -148,6 +172,11 @@ export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, on
         {placing ? (
           <div className="place-hint" data-testid="place-hint">
             {mode === 'rush' ? 'CENTERED · NUDGE OR STAMP' : 'DRAG · TWIST · PINCH'}
+          </div>
+        ) : null}
+        {placing ? (
+          <div className={`flow-pill ${hud.flowBonus ? 'on' : ''}`} data-testid="flow-bonus">
+            {hud.flowBonus ? 'Flow Bonus +15%' : 'Flow Zone'}
           </div>
         ) : null}
         {hud.flinch !== 'none' ? (
@@ -258,18 +287,43 @@ export function Workbench({ save, walkIn, flash, spot, mode, rushLeft, combo, on
               </div>
             </div>
           </div>
-          <div className="tray">
-            {colors.map((color) => (
-              <button
-                key={color}
-                className={`ink-cap ${color} ${hud.needleColor === color ? 'hot' : ''}`}
-                data-testid={`ink-${color}`}
-                aria-label={`${color} ink cap`}
-                style={{ opacity: used.includes(color) || color === 'black' ? 1 : 0.45 }}
-                onClick={() => engineRef.current?.dip(color)}
-              />
-            ))}
+          <div className="tray" data-testid="ink-tray">
+            {INKS.map((ink) => {
+              const open = save.unlockedInks.includes(ink.id)
+              return (
+                <button
+                  key={ink.id}
+                  className={`ink-cap ${ink.id} ${hud.needleColor === ink.id ? 'hot' : ''} ${open ? '' : 'locked'}`}
+                  data-testid={`ink-${ink.id}`}
+                  aria-label={open ? `${ink.name} ink cap` : `${ink.name} locked`}
+                  onClick={() => {
+                    if (open) engineRef.current?.dip(ink.id)
+                    else setPreviewInk(ink.id)
+                  }}
+                />
+              )
+            })}
           </div>
+          {preview ? (
+            <div className="ink-preview" data-testid="ink-preview">
+              <strong>{preview.name}</strong>
+              <span className="meta">Pro pigment · ${preview.cost}</span>
+              <button
+                className="comic-btn gold"
+                data-testid="preview-buy-ink"
+                disabled={save.cash < preview.cost}
+                onClick={() => {
+                  onBuyInk(preview.id)
+                  setPreviewInk(null)
+                }}
+              >
+                UNLOCK ${preview.cost}
+              </button>
+              <button className="comic-btn cream" data-testid="preview-close" onClick={() => setPreviewInk(null)}>
+                CLOSE
+              </button>
+            </div>
+          ) : null}
         </>
       )}
       {!ready || placing ? (

@@ -1,12 +1,14 @@
 import { parlorAudio } from '../audio'
 import { assetUrl, bodySpot, INK_HEX } from '../data'
 import { loadImage, processFlashImage } from '../flashProcess'
+import { gradeSkinCanvas } from '../skinTone'
 import type {
   BodySpotDef,
   BodySpotId,
   FlashDef,
   InkColor,
   ProcessedFlash,
+  SkinToneId,
   SpeedZone,
   Stage,
   StencilPlacement,
@@ -40,6 +42,7 @@ export interface EngineHud {
   offsetY: number
   flipX: boolean
   spot: BodySpotId
+  flowBonus: boolean
 }
 
 interface Particle {
@@ -63,6 +66,8 @@ interface EngineOptions {
   canvas: HTMLCanvasElement
   flash: FlashDef
   spot: BodySpotId
+  skinTone: SkinToneId
+  unlockedInks: InkColor[]
   coverUp: boolean
   flinches: boolean
   rush: boolean
@@ -88,7 +93,7 @@ export class TattooEngine {
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private opts: EngineOptions
-  private skin: HTMLImageElement | null = null
+  private skin: HTMLCanvasElement | null = null
   private spot: BodySpotDef
   private flash: ProcessedFlash | null = null
   private raf = 0
@@ -125,6 +130,8 @@ export class TattooEngine {
   private base = { cx: 0, cy: 0, s: 0 }
   private doodle = { x: 0, y: 0, s: 0 }
   private place: StencilPlacement = { offsetX: 0, offsetY: 0, rotationDeg: 0, scale: 1, flipX: false }
+  private flowLocked = false
+  private usedInks = new Set<InkColor>()
   private pointers = new Map<number, { x: number; y: number }>()
   private drag: { x: number; y: number; ox: number; oy: number } | null = null
   private gesture: {
@@ -162,6 +169,7 @@ export class TattooEngine {
     this.opts = opts
     this.spot = bodySpot(opts.spot)
     this.place.scale = this.spot.defaultScale
+    this.place.rotationDeg = this.spot.defaultRotation
     this.canvas = opts.canvas
     const ctx = opts.canvas.getContext('2d')
     if (!ctx) throw new Error('Canvas unsupported')
@@ -175,7 +183,7 @@ export class TattooEngine {
       loadImage(assetUrl(this.opts.flash.file)),
     ])
     if (this.disposed) return
-    if (this.spot.id === startedSpot) this.skin = skin
+    if (this.spot.id === startedSpot) this.skin = gradeSkinCanvas(skin, this.opts.skinTone)
     this.flash = processFlashImage(flashImg)
     this.resize()
     this.bind()
@@ -237,7 +245,7 @@ export class TattooEngine {
     this.place = {
       offsetX: 0,
       offsetY: 0,
-      rotationDeg: 0,
+      rotationDeg: this.spot.defaultRotation,
       scale: this.spot.defaultScale,
       flipX: false,
     }
@@ -256,9 +264,10 @@ export class TattooEngine {
     const skin = await loadImage(assetUrl(next.file))
     if (this.disposed || this.stage !== 'stamp') return
     this.spot = next
-    this.skin = skin
+    this.skin = gradeSkinCanvas(skin, this.opts.skinTone)
     this.place.offsetX = 0
     this.place.offsetY = 0
+    this.place.rotationDeg = next.defaultRotation
     this.place.scale = next.defaultScale
     this.layoutTattoo()
     this.clampPlacement()
@@ -269,6 +278,7 @@ export class TattooEngine {
   stamp(): void {
     if (this.stage !== 'stamp') return
     this.clampPlacement()
+    this.flowLocked = this.inFlowZone()
     this.rebuildMasks()
     this.stage = this.opts.rush ? 'shader' : 'linework'
     this.stampPop = 1
@@ -282,7 +292,12 @@ export class TattooEngine {
     this.emitHud()
   }
 
+  setUnlockedInks(ids: InkColor[]): void {
+    this.opts.unlockedInks = ids
+  }
+
   dip(color: InkColor = 'black'): void {
+    if (!this.opts.unlockedInks.includes(color)) return
     this.needleColor = color
     if (color === 'black' || this.stage === 'linework') this.ink = 1
     else this.ink = Math.min(1, this.ink + 0.85)
@@ -296,7 +311,7 @@ export class TattooEngine {
     if (this.stage === 'stamp' || this.stage === 'wipe' || this.stage === 'reveal') return
     if (kind === 'shader' && this.lineCoverage() >= (this.opts.rush ? 0.55 : 0.72)) {
       this.stage = 'shader'
-      this.needleColor = this.flash?.colorsUsed.find((c) => c !== 'black') ?? 'crimson'
+      this.needleColor = this.pickShaderInk()
     } else if (kind === 'liner' && !this.opts.rush) {
       this.stage = 'linework'
       this.needleColor = 'black'
@@ -326,6 +341,8 @@ export class TattooEngine {
       flinchTotal: this.flinchTotal,
       flinchDodged: this.flinchDodged,
       inkDips: this.inkDips,
+      flowBonus: this.flowLocked,
+      usedInks: [...this.usedInks],
     }
   }
 
@@ -625,6 +642,7 @@ export class TattooEngine {
     }
     if (marked > 0) {
       this.hits += marked
+      this.usedInks.add(this.needleColor)
       if (this.zone === 'sweet') this.combo++
     } else if (travel > 4) {
       this.stray += 1
@@ -702,7 +720,7 @@ export class TattooEngine {
   private maybeAdvance(): void {
     if (this.stage === 'linework' && this.lineCoverage() >= 0.85) {
       this.stage = 'shader'
-      this.needleColor = this.flash?.colorsUsed.find((c) => c !== 'black') ?? 'crimson'
+      this.needleColor = this.pickShaderInk()
       parlorAudio.combo()
     }
     if ((this.stage === 'shader' || this.opts.rush) && this.canWipe()) {
@@ -803,7 +821,10 @@ export class TattooEngine {
       ctx.drawImage(this.smudge, 0, 0, this.cssW, this.cssH)
     }
     if (this.stage === 'linework') this.drawGuides()
-    if (this.stage === 'stamp') this.drawPlacementFrame()
+    if (this.stage === 'stamp') {
+      this.drawFlowGuide()
+      this.drawPlacementFrame()
+    }
     if (this.shine > 0) this.drawShine()
     this.drawParticles()
     if (this.pointerOn && (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe')) {
@@ -812,8 +833,8 @@ export class TattooEngine {
     if (this.flinchState !== 'none') this.drawFlinchRing()
   }
 
-  private drawCover(img: HTMLImageElement): void {
-    const ir = img.naturalWidth / img.naturalHeight
+  private drawCover(img: HTMLCanvasElement): void {
+    const ir = img.width / img.height
     const cr = this.cssW / this.cssH
     let dw = this.cssW
     let dh = this.cssH
@@ -964,15 +985,58 @@ export class TattooEngine {
       tctx.globalCompositeOperation = 'destination-in'
       tctx.drawImage(mask, 0, 0)
     }
+    const deep = this.opts.skinTone === 'deep'
+    const tan = this.opts.skinTone === 'tan'
     this.ctx.save()
-    this.ctx.globalAlpha = alpha
+    this.ctx.globalAlpha = deep ? alpha * 0.42 : tan ? alpha * 0.72 : alpha
     this.ctx.globalCompositeOperation = 'multiply'
     this.ctx.drawImage(tmp, 0, 0)
     this.ctx.restore()
     this.ctx.save()
-    this.ctx.globalAlpha = alpha * 0.82
+    this.ctx.globalAlpha = deep ? alpha : alpha * 0.82
     this.ctx.drawImage(tmp, 0, 0)
     this.ctx.restore()
+  }
+
+  private pickShaderInk(): InkColor {
+    const preferred = this.flash?.colorsUsed.find((color) => color !== 'black' && this.opts.unlockedInks.includes(color))
+    if (preferred) return preferred
+    const signature = this.opts.flash.colors.find((color) => color !== 'black' && this.opts.unlockedInks.includes(color))
+    return signature ?? 'crimson'
+  }
+
+  private inFlowZone(): boolean {
+    const span = Math.min(this.cssW, this.cssH)
+    const posOk = Math.hypot(this.place.offsetX, this.place.offsetY) <= span * this.spot.flowPos
+    const scaleOk = Math.abs(this.place.scale - this.spot.defaultScale) <= this.spot.flowScale
+    let rot = Math.abs(this.normalizeDeg(this.place.rotationDeg - this.spot.defaultRotation))
+    if (rot > 180) rot = 360 - rot
+    const rotOk = rot <= this.spot.flowRot
+    return posOk && scaleOk && rotOk
+  }
+
+  private drawFlowGuide(): void {
+    const ctx = this.ctx
+    const cx = this.cssW * this.spot.centerX
+    const cy = this.cssH * this.spot.centerY
+    const rx = Math.min(this.cssW, this.cssH) * this.spot.sizeFrac * 0.42
+    const ry = rx * (this.spot.id === 'arm' ? 0.42 : 0.72)
+    const lit = this.inFlowZone()
+    ctx.save()
+    ctx.translate(cx, cy)
+    ctx.rotate((this.spot.flowAxis * Math.PI) / 180)
+    ctx.strokeStyle = lit ? '#1CA8A0' : 'rgba(28,27,26,0.45)'
+    ctx.lineWidth = lit ? 2.5 : 2
+    ctx.setLineDash([7, 6])
+    ctx.beginPath()
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.setLineDash([4, 5])
+    ctx.beginPath()
+    ctx.moveTo(-rx * 0.92, 0)
+    ctx.lineTo(rx * 0.92, 0)
+    ctx.stroke()
+    ctx.restore()
   }
 
   private drawGuides(): void {
@@ -1099,6 +1163,7 @@ export class TattooEngine {
       offsetY: this.place.offsetY,
       flipX: this.place.flipX,
       spot: this.spot.id,
+      flowBonus: this.stage === 'stamp' ? this.inFlowZone() : this.flowLocked,
     })
   }
 }
