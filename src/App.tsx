@@ -1,0 +1,363 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { parlorAudio } from './audio'
+import { nextWalkIn } from './career'
+import { FlashBook } from './components/FlashBook'
+import { PayoutScreen } from './components/PayoutScreen'
+import { RushResult } from './components/RushResult'
+import { StudioShop } from './components/StudioShop'
+import { TitleScreen } from './components/TitleScreen'
+import { WalkInScreen } from './components/WalkInScreen'
+import { Workbench } from './components/Workbench'
+import { ASSET_FILES, assetUrl, flashById } from './data'
+import { loadImage } from './flashProcess'
+import { loadSave, writeSave } from './persist'
+import { scoreSession } from './scoring'
+import type {
+  FlashId,
+  Mode,
+  SaveData,
+  ScoreBreakdown,
+  Screen,
+  Stage,
+  UpgradeId,
+  WalkIn,
+  WorkStats,
+} from './types'
+
+export default function App() {
+  const [save, setSave] = useState<SaveData>(() => loadSave())
+  const [screen, setScreen] = useState<Screen>('boot')
+  const [mode, setMode] = useState<Mode | null>(null)
+  const [walkIn, setWalkIn] = useState<WalkIn | null>(null)
+  const [chosen, setChosen] = useState<FlashId>('panther_rose')
+  const [score, setScore] = useState<ScoreBreakdown | null>(null)
+  const [snapshot, setSnapshot] = useState('')
+  const [bootError, setBootError] = useState('')
+  const [rushLeft, setRushLeft] = useState(90)
+  const [rushScore, setRushScore] = useState(0)
+  const [rushPieces, setRushPieces] = useState(0)
+  const [rushCombo, setRushCombo] = useState(1)
+  const [rushBest, setRushBest] = useState(1)
+  const [stage, setStage] = useState<Stage | null>(null)
+  const saveRef = useRef(save)
+  saveRef.current = save
+  const walkInRef = useRef(walkIn)
+  const modeRef = useRef(mode)
+  const chosenRef = useRef(chosen)
+  const rushRef = useRef({ left: rushLeft, combo: rushCombo, pieces: rushPieces, score: rushScore })
+  walkInRef.current = walkIn
+  modeRef.current = mode
+  chosenRef.current = chosen
+  rushRef.current = { left: rushLeft, combo: rushCombo, pieces: rushPieces, score: rushScore }
+
+  const persist = useCallback((next: SaveData) => {
+    saveRef.current = next
+    setSave(next)
+    writeSave(next)
+  }, [])
+
+  useEffect(() => {
+    parlorAudio.setMuted(save.muted)
+  }, [save.muted])
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all(ASSET_FILES.map((file) => loadImage(assetUrl(file))))
+      .then((images) => {
+        if (cancelled) return
+        const bad = images.find((img) => img.naturalWidth <= 0)
+        if (bad) throw new Error('An asset failed to decode')
+        setScreen('title')
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setBootError(err instanceof Error ? err.message : 'Asset load failed')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    window.__PARLOR__ = {
+      screen,
+      stage,
+      mode,
+      cash: save.cash,
+      stars: save.stars,
+      highScore: save.highScore,
+      lineCoverage: 0,
+      colorCoverage: 0,
+      ink: 1,
+      wipe: 0,
+      muted: save.muted,
+    }
+  }, [mode, save.cash, save.highScore, save.muted, save.stars, screen, stage])
+
+  useEffect(() => {
+    if (mode !== 'rush' || (screen !== 'walkin' && screen !== 'workbench')) return
+    const id = window.setInterval(() => {
+      setRushLeft((t) => {
+        if (t <= 1) {
+          window.clearInterval(id)
+          return 0
+        }
+        return t - 1
+      })
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [mode, screen])
+
+  useEffect(() => {
+    if (mode === 'rush' && rushLeft === 0 && (screen === 'walkin' || screen === 'workbench')) {
+      const next = { ...saveRef.current, highScore: Math.max(saveRef.current.highScore, rushScore) }
+      persist(next)
+      setScreen('rush-result')
+      parlorAudio.cash()
+    }
+  }, [mode, persist, rushLeft, rushScore, screen])
+
+  const unlockAudio = () => {
+    void parlorAudio.unlock()
+  }
+
+  const toggleMute = () => {
+    unlockAudio()
+    parlorAudio.click()
+    persist({ ...save, muted: !save.muted })
+  }
+
+  const startWalkIn = (nextMode: Mode) => {
+    unlockAudio()
+    parlorAudio.click()
+    const current = saveRef.current
+    const incoming = nextWalkIn(current, nextMode === 'rush')
+    setMode(nextMode)
+    setWalkIn(incoming)
+    setChosen(incoming.flash.id)
+    setScore(null)
+    setSnapshot('')
+    setStage('stamp')
+    if (nextMode === 'rush') {
+      setRushLeft(90)
+      setRushScore(0)
+      setRushPieces(0)
+      setRushCombo(1)
+      setRushBest(1)
+    }
+    setScreen('walkin')
+  }
+
+  const beginWorkbench = () => {
+    unlockAudio()
+    parlorAudio.click()
+    setScreen('workbench')
+    setStage('stamp')
+  }
+
+  const finishPiece = useCallback(
+    (stats: WorkStats, shot: string) => {
+      const currentWalkIn = walkInRef.current
+      const currentMode = modeRef.current
+      if (!currentWalkIn || !currentMode) return
+      const flash = flashById(chosenRef.current)
+      const rush = rushRef.current
+      const breakdown = scoreSession({
+        stats,
+        flash,
+        client: currentWalkIn.client,
+        coverUp: currentWalkIn.coverUp,
+        chairBonus: saveRef.current.upgrades.includes('chair'),
+        rushMult: currentMode === 'rush' ? rush.combo : 1,
+      })
+      parlorAudio.cash()
+      if (currentMode === 'rush') {
+        const gained = breakdown.total
+        const nextCombo = Math.min(4, rush.combo + (breakdown.stars >= 3 ? 1 : 0))
+        setRushScore((s) => s + gained)
+        setRushPieces((n) => n + 1)
+        setRushBest((b) => Math.max(b, nextCombo))
+        setRushCombo(nextCombo)
+        const current = saveRef.current
+        persist({
+          ...current,
+          cash: current.cash + gained,
+          stars: current.stars + breakdown.stars,
+          mastery: {
+            ...current.mastery,
+            [flash.id]: Math.max(current.mastery[flash.id] ?? 0, breakdown.stars),
+          },
+        })
+        if (rush.left <= 0) {
+          setScreen('rush-result')
+          return
+        }
+        const incoming = nextWalkIn({ ...current, walkIns: current.walkIns + rush.pieces + 1 }, true)
+        setWalkIn(incoming)
+        setChosen(incoming.flash.id)
+        setScreen('walkin')
+        setStage('stamp')
+        return
+      }
+      const current = saveRef.current
+      persist({
+        ...current,
+        cash: current.cash + breakdown.total,
+        stars: current.stars + breakdown.stars,
+        walkIns: current.walkIns + 1,
+        mastery: {
+          ...current.mastery,
+          [flash.id]: Math.max(current.mastery[flash.id] ?? 0, breakdown.stars),
+        },
+      })
+      setScore(breakdown)
+      setSnapshot(shot)
+      setScreen('payout')
+      setStage('reveal')
+    },
+    [persist],
+  )
+
+  const collectPayout = (go: Screen | 'next') => {
+    if (!score || !walkIn) return
+    if (go === 'next') startWalkIn('career')
+    else setScreen(go)
+  }
+
+  const savePortfolio = () => {
+    if (!score || !snapshot) return
+    parlorAudio.click()
+    const current = saveRef.current
+    persist({
+      ...current,
+      portfolio: [
+        { flashId: chosen, stars: score.stars, pay: score.total, thumb: snapshot, at: Date.now() },
+        ...current.portfolio,
+      ].slice(0, 12),
+    })
+  }
+
+  const unlockFlash = (id: FlashId) => {
+    const flash = flashById(id)
+    if (save.unlocked.includes(id) || save.cash < flash.unlockCost) return
+    parlorAudio.cash()
+    persist({
+      ...save,
+      cash: save.cash - flash.unlockCost,
+      unlocked: [...save.unlocked, id],
+    })
+  }
+
+  const buyUpgrade = (id: UpgradeId) => {
+    const itemCost = { rotary: 120, deepCaps: 140, balm: 160, chair: 180, masterInk: 220 }[id]
+    if (save.upgrades.includes(id) || save.cash < itemCost) return
+    parlorAudio.cash()
+    persist({
+      ...save,
+      cash: save.cash - itemCost,
+      upgrades: [...save.upgrades, id],
+    })
+  }
+
+  const selectedFlash = useMemo(() => flashById(chosen), [chosen])
+
+  return (
+    <div className="studio">
+      <div className="phone">
+        {screen === 'boot' ? (
+          <div className="boot" data-testid="boot-screen">
+            {bootError || 'PARLOR'}
+          </div>
+        ) : null}
+        {screen === 'title' ? (
+          <TitleScreen
+            save={save}
+            onMute={toggleMute}
+            onPlay={() => startWalkIn('career')}
+            onRush={() => startWalkIn('rush')}
+            onFlash={() => {
+              parlorAudio.click()
+              setScreen('flashbook')
+            }}
+            onShop={() => {
+              parlorAudio.click()
+              setScreen('shop')
+            }}
+          />
+        ) : null}
+        {screen === 'flashbook' ? (
+          <FlashBook
+            save={save}
+            onMute={toggleMute}
+            onBack={() => setScreen('title')}
+            onUnlock={unlockFlash}
+          />
+        ) : null}
+        {screen === 'shop' ? (
+          <StudioShop
+            save={save}
+            onMute={toggleMute}
+            onBack={() => setScreen('title')}
+            onBuy={buyUpgrade}
+          />
+        ) : null}
+        {screen === 'walkin' && walkIn && mode ? (
+          <WalkInScreen
+            save={save}
+            walkIn={walkIn}
+            mode={mode}
+            chosen={chosen}
+            rushLeft={rushLeft}
+            combo={rushCombo}
+            onMute={toggleMute}
+            onChoose={setChosen}
+            onStamp={beginWorkbench}
+            onBack={() => {
+              setMode(null)
+              setScreen('title')
+            }}
+          />
+        ) : null}
+        {screen === 'workbench' && walkIn && mode ? (
+          <Workbench
+            save={save}
+            walkIn={walkIn}
+            flash={selectedFlash}
+            mode={mode}
+            rushLeft={rushLeft}
+            combo={rushCombo}
+            onMute={toggleMute}
+            onDone={finishPiece}
+          />
+        ) : null}
+        {screen === 'payout' && walkIn && score ? (
+          <PayoutScreen
+            save={save}
+            walkIn={walkIn}
+            flash={selectedFlash}
+            score={score}
+            snapshot={snapshot}
+            onMute={toggleMute}
+            onSave={savePortfolio}
+            onNext={() => collectPayout('next')}
+            onShop={() => collectPayout('shop')}
+            onFlash={() => collectPayout('flashbook')}
+          />
+        ) : null}
+        {screen === 'rush-result' ? (
+          <RushResult
+            save={save}
+            score={rushScore}
+            pieces={rushPieces}
+            bestCombo={rushBest}
+            onMute={toggleMute}
+            onAgain={() => startWalkIn('rush')}
+            onTitle={() => {
+              setMode(null)
+              setScreen('title')
+            }}
+          />
+        ) : null}
+      </div>
+    </div>
+  )
+}

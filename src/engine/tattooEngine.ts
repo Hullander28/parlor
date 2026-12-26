@@ -1,0 +1,828 @@
+import { parlorAudio } from '../audio'
+import { assetUrl, INK_HEX } from '../data'
+import { loadImage, processFlashImage } from '../flashProcess'
+import type {
+  FlashDef,
+  InkColor,
+  ProcessedFlash,
+  SpeedZone,
+  Stage,
+  WorkStats,
+} from '../types'
+
+export interface EngineUpgrades {
+  rotary: boolean
+  deepCaps: boolean
+  balm: boolean
+  masterInk: boolean
+}
+
+export interface EngineHud {
+  stage: Stage
+  ink: number
+  speed: number
+  zone: SpeedZone
+  lineCoverage: number
+  colorCoverage: number
+  wipe: number
+  combo: number
+  flinch: 'none' | 'telegraph' | 'window'
+  flinchText: string
+  needleColor: InkColor
+  canWipe: boolean
+  shine: number
+}
+
+interface Particle {
+  x: number
+  y: number
+  vx: number
+  vy: number
+  life: number
+  max: number
+  color: string
+  size: number
+}
+
+interface Sample {
+  x: number
+  y: number
+  hit: boolean
+}
+
+interface EngineOptions {
+  canvas: HTMLCanvasElement
+  flash: FlashDef
+  coverUp: boolean
+  flinches: boolean
+  rush: boolean
+  upgrades: EngineUpgrades
+  onHud: (hud: EngineHud) => void
+  onComplete: (stats: WorkStats, snapshot: string) => void
+}
+
+function makeCanvas(w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  return c
+}
+
+function dist(ax: number, ay: number, bx: number, by: number): number {
+  const dx = ax - bx
+  const dy = ay - by
+  return Math.hypot(dx, dy)
+}
+
+export class TattooEngine {
+  private canvas: HTMLCanvasElement
+  private ctx: CanvasRenderingContext2D
+  private opts: EngineOptions
+  private arm: HTMLImageElement | null = null
+  private flash: ProcessedFlash | null = null
+  private raf = 0
+  private running = false
+  private dpr = 1
+  private cssW = 0
+  private cssH = 0
+
+  private stage: Stage = 'stamp'
+  private ink = 1
+  private needleColor: InkColor = 'black'
+  private drawing = false
+  private lastX = 0
+  private lastY = 0
+  private lastT = 0
+  private speed = 0
+  private zone: SpeedZone = 'idle'
+  private pointerX = 0
+  private pointerY = 0
+  private pointerOn = false
+
+  private lineMask: HTMLCanvasElement | null = null
+  private colorMask: HTMLCanvasElement | null = null
+  private smudge: HTMLCanvasElement | null = null
+  private lineSamples: Sample[] = []
+  private colorSamples: Sample[] = []
+  private stray = 0
+  private hits = 0
+  private sweetMs = 0
+  private moveMs = 0
+  private combo = 0
+  private inkDips = 0
+
+  private tattoo = { x: 0, y: 0, s: 0 }
+  private stampPop = 0
+  private shine = 0
+  private wipeProgress = 0
+
+  private flinchState: 'none' | 'telegraph' | 'window' = 'none'
+  private flinchTimer = 0
+  private flinchTotal = 0
+  private flinchDodged = 0
+  private flinchArmed = false
+  private flinchResolved = false
+  private precisionDock = 0
+  private jitter = 0
+
+  private particles: Particle[] = []
+  private doodleSeed = 1
+  private completed = false
+  private disposed = false
+  private hudTick = 0
+  private blitCanvas: HTMLCanvasElement | null = null
+  private guidePhase = 0
+
+  constructor(opts: EngineOptions) {
+    this.opts = opts
+    this.canvas = opts.canvas
+    const ctx = opts.canvas.getContext('2d')
+    if (!ctx) throw new Error('Canvas unsupported')
+    this.ctx = ctx
+  }
+
+  async start(): Promise<void> {
+    const [arm, flashImg] = await Promise.all([
+      loadImage(assetUrl('arm_canvas.jpg')),
+      loadImage(assetUrl(this.opts.flash.file)),
+    ])
+    if (this.disposed) return
+    this.arm = arm
+    this.flash = processFlashImage(flashImg)
+    this.resize()
+    this.bind()
+    this.running = true
+    this.loop()
+    this.emitHud()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.running = false
+    cancelAnimationFrame(this.raf)
+    this.unbind()
+    parlorAudio.stopBuzz()
+  }
+
+  resize(): void {
+    const parent = this.canvas.parentElement
+    const cssW = Math.max(280, parent?.clientWidth ?? 360)
+    const cssH = Math.round(cssW * 0.75)
+    this.cssW = cssW
+    this.cssH = cssH
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2)
+    this.canvas.style.width = `${cssW}px`
+    this.canvas.style.height = `${cssH}px`
+    this.canvas.width = Math.round(cssW * this.dpr)
+    this.canvas.height = Math.round(cssH * this.dpr)
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
+    this.layoutTattoo()
+    this.rebuildMasks()
+  }
+
+  stamp(): void {
+    if (this.stage !== 'stamp') return
+    this.stage = this.opts.rush ? 'shader' : 'linework'
+    this.stampPop = 1
+    this.needleColor = 'black'
+    parlorAudio.stamp()
+    this.burst(this.tattoo.x + this.tattoo.s / 2, this.tattoo.y + this.tattoo.s / 2, '#7A3CB0', 18)
+    if (this.opts.flinches) this.armFlinch()
+    this.emitHud()
+  }
+
+  dip(color: InkColor = 'black'): void {
+    this.needleColor = color
+    if (color === 'black' || this.stage === 'linework') this.ink = 1
+    else this.ink = Math.min(1, this.ink + 0.85)
+    this.inkDips++
+    parlorAudio.dip()
+    this.burst(this.pointerX || this.cssW * 0.5, this.cssH - 8, INK_HEX[color], 14)
+    this.emitHud()
+  }
+
+  setMachine(kind: 'liner' | 'shader'): void {
+    if (this.stage === 'stamp' || this.stage === 'wipe' || this.stage === 'reveal') return
+    if (kind === 'shader' && this.lineCoverage() >= (this.opts.rush ? 0.55 : 0.72)) {
+      this.stage = 'shader'
+      this.needleColor = this.flash?.colorsUsed.find((c) => c !== 'black') ?? 'crimson'
+    } else if (kind === 'liner' && !this.opts.rush) {
+      this.stage = 'linework'
+      this.needleColor = 'black'
+    }
+    this.emitHud()
+  }
+
+  requestWipe(): void {
+    if (!this.canWipe()) return
+    this.stage = 'wipe'
+    parlorAudio.wipe()
+    this.emitHud()
+  }
+
+  snapshot(): string {
+    return this.canvas.toDataURL('image/jpeg', 0.88)
+  }
+
+  stats(): WorkStats {
+    const precision = this.hits + this.stray === 0 ? 0 : this.hits / (this.hits + this.stray)
+    const sweetRatio = this.moveMs === 0 ? 0 : this.sweetMs / this.moveMs
+    return {
+      lineCoverage: this.lineCoverage(),
+      colorCoverage: this.colorCoverage(),
+      linePrecision: Math.max(0, precision - this.precisionDock),
+      sweetRatio,
+      flinchTotal: this.flinchTotal,
+      flinchDodged: this.flinchDodged,
+      inkDips: this.inkDips,
+    }
+  }
+
+  private canWipe(): boolean {
+    const lineNeed = this.opts.rush ? 0.7 : 0.85
+    const colorNeed = this.opts.rush ? 0.7 : 0.85
+    return this.lineCoverage() >= lineNeed && this.colorCoverage() >= colorNeed
+  }
+
+  private lineCoverage(): number {
+    if (this.opts.rush) return this.colorCoverage()
+    if (!this.lineSamples.length) return 0
+    return this.lineSamples.filter((s) => s.hit).length / this.lineSamples.length
+  }
+
+  private colorCoverage(): number {
+    if (!this.colorSamples.length) return 0
+    return this.colorSamples.filter((s) => s.hit).length / this.colorSamples.length
+  }
+
+  private layoutTattoo(): void {
+    const size = Math.min(this.cssW, this.cssH) * 0.72
+    this.tattoo = {
+      x: (this.cssW - size) / 2,
+      y: (this.cssH - size) / 2 + this.cssH * 0.01,
+      s: size,
+    }
+  }
+
+  private rebuildMasks(): void {
+    const w = Math.max(1, Math.round(this.cssW))
+    const h = Math.max(1, Math.round(this.cssH))
+    this.lineMask = makeCanvas(w, h)
+    this.colorMask = makeCanvas(w, h)
+    this.smudge = makeCanvas(w, h)
+    this.lineSamples = []
+    this.colorSamples = []
+    if (!this.flash) return
+    const placedLine = makeCanvas(w, h)
+    const placedColor = makeCanvas(w, h)
+    const lctx = placedLine.getContext('2d', { willReadFrequently: true })!
+    const cctx = placedColor.getContext('2d', { willReadFrequently: true })!
+    lctx.drawImage(this.flash.linework, this.tattoo.x, this.tattoo.y, this.tattoo.s, this.tattoo.s)
+    cctx.drawImage(this.flash.color, this.tattoo.x, this.tattoo.y, this.tattoo.s, this.tattoo.s)
+    const lineData = lctx.getImageData(0, 0, w, h).data
+    const colorData = cctx.getImageData(0, 0, w, h).data
+    for (let y = 0; y < h; y += 4) {
+      for (let x = 0; x < w; x += 4) {
+        const i = (y * w + x) * 4
+        if (lineData[i + 3] > 70) this.lineSamples.push({ x, y, hit: false })
+        if (colorData[i + 3] > 50) this.colorSamples.push({ x, y, hit: false })
+      }
+    }
+  }
+
+  private bind(): void {
+    this.canvas.addEventListener('pointerdown', this.onDown)
+    this.canvas.addEventListener('pointermove', this.onMove)
+    window.addEventListener('pointerup', this.onUp)
+    window.addEventListener('pointercancel', this.onUp)
+    window.addEventListener('resize', this.onResize)
+  }
+
+  private unbind(): void {
+    this.canvas.removeEventListener('pointerdown', this.onDown)
+    this.canvas.removeEventListener('pointermove', this.onMove)
+    window.removeEventListener('pointerup', this.onUp)
+    window.removeEventListener('pointercancel', this.onUp)
+    window.removeEventListener('resize', this.onResize)
+  }
+
+  private onResize = (): void => {
+    this.resize()
+  }
+
+  private localPoint(e: PointerEvent): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect()
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * this.cssW,
+      y: ((e.clientY - rect.top) / rect.height) * this.cssH,
+    }
+  }
+
+  private onDown = (e: PointerEvent): void => {
+    e.preventDefault()
+    this.canvas.setPointerCapture(e.pointerId)
+    const p = this.localPoint(e)
+    this.pointerOn = true
+    this.pointerX = p.x
+    this.pointerY = p.y
+    this.drawing = true
+    this.lastX = p.x
+    this.lastY = p.y
+    this.lastT = performance.now()
+    if (this.stage === 'wipe') this.wipeAt(p.x, p.y)
+    else if (this.stage === 'linework' || this.stage === 'shader') this.paint(p.x, p.y, p.x, p.y)
+  }
+
+  private onMove = (e: PointerEvent): void => {
+    const p = this.localPoint(e)
+    this.pointerX = p.x
+    this.pointerY = p.y
+    this.pointerOn = true
+    if (!this.drawing) return
+    e.preventDefault()
+    const now = performance.now()
+    const dt = Math.max(8, now - this.lastT)
+    const d = dist(p.x, p.y, this.lastX, this.lastY)
+    this.speed = (d / dt) * 1000
+    this.updateZone()
+    if (this.stage === 'wipe') this.wipeAt(p.x, p.y)
+    else if (this.stage === 'linework' || this.stage === 'shader') {
+      this.paint(this.lastX, this.lastY, p.x, p.y)
+      this.moveMs += dt
+      if (this.zone === 'sweet') this.sweetMs += dt
+      parlorAudio.startBuzz(this.speed)
+    }
+    this.lastX = p.x
+    this.lastY = p.y
+    this.lastT = now
+  }
+
+  private onUp = (): void => {
+    if (this.drawing && this.flinchState === 'window') {
+      this.markFlinchDodge()
+    }
+    this.drawing = false
+    this.zone = 'idle'
+    this.speed = 0
+    parlorAudio.stopBuzz()
+    if (this.flinchState === 'window') this.flinchState = 'none'
+    this.maybeAdvance()
+    this.emitHud()
+  }
+
+  private updateZone(): void {
+    const wide = this.opts.upgrades.rotary ? 70 : 0
+    const slowMax = 48 - wide * 0.15
+    const fastMin = 680 + wide
+    if (this.speed < slowMax) this.zone = 'slow'
+    else if (this.speed > fastMin) this.zone = 'fast'
+    else this.zone = 'sweet'
+  }
+
+  private paint(x0: number, y0: number, x1: number, y1: number): void {
+    if (this.ink <= 0.02) return
+    if (this.flinchState === 'window' && this.drawing) {
+      this.jitter = 3.5
+      this.precisionDock = Math.min(0.18, this.precisionDock + 0.01)
+    }
+    const jx = this.jitter ? (Math.random() - 0.5) * this.jitter : 0
+    const jy = this.jitter ? (Math.random() - 0.5) * this.jitter : 0
+    const liner = this.stage === 'linework'
+    const radius = liner ? 18 : this.opts.upgrades.masterInk ? 26 : 22
+    const mask = liner ? this.lineMask : this.colorMask
+    if (!mask) return
+    const mctx = mask.getContext('2d')!
+    mctx.strokeStyle = '#fff'
+    mctx.fillStyle = '#fff'
+    mctx.lineCap = 'round'
+    mctx.lineJoin = 'round'
+    mctx.lineWidth = radius * 2
+    mctx.beginPath()
+    mctx.moveTo(x0 + jx, y0 + jy)
+    mctx.lineTo(x1 + jx, y1 + jy)
+    mctx.stroke()
+
+    const drain = (liner ? 0.011 : 0.008) * (this.opts.upgrades.deepCaps ? 0.6 : 1)
+    const travel = dist(x0, y0, x1, y1)
+    this.ink = Math.max(0, this.ink - drain * Math.max(0.2, travel / 26))
+
+    const samples = liner ? this.lineSamples : this.colorSamples
+    let marked = 0
+    for (const s of samples) {
+      if (s.hit) continue
+      if (this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) {
+        s.hit = true
+        marked++
+      }
+    }
+    if (marked > 0) {
+      this.hits += marked
+      if (this.zone === 'sweet') this.combo++
+    } else if (travel > 4) {
+      this.stray += 1
+    }
+
+    if (!liner) this.addSmudge(x1, y1, radius)
+    if (this.opts.rush) {
+      const lctx = this.lineMask!.getContext('2d')!
+      lctx.strokeStyle = '#fff'
+      lctx.lineCap = 'round'
+      lctx.lineWidth = radius * 2
+      lctx.beginPath()
+      lctx.moveTo(x0, y0)
+      lctx.lineTo(x1, y1)
+      lctx.stroke()
+      for (const s of this.lineSamples) {
+        if (!s.hit && this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) s.hit = true
+      }
+    }
+  }
+
+  private nearStroke(
+    px: number,
+    py: number,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    r: number,
+  ): boolean {
+    const vx = x1 - x0
+    const vy = y1 - y0
+    const len2 = vx * vx + vy * vy
+    let t = 0
+    if (len2 > 0) t = Math.max(0, Math.min(1, ((px - x0) * vx + (py - y0) * vy) / len2))
+    return dist(px, py, x0 + vx * t, y0 + vy * t) <= r
+  }
+
+  private addSmudge(x: number, y: number, r: number): void {
+    if (!this.smudge) return
+    const ctx = this.smudge.getContext('2d')!
+    ctx.fillStyle = INK_HEX[this.needleColor]
+    ctx.globalAlpha = 0.07
+    ctx.beginPath()
+    ctx.ellipse(x + 3, y + 2, r * 0.55, r * 0.32, 0.4, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.globalAlpha = 1
+  }
+
+  private wipeAt(x: number, y: number): void {
+    if (!this.smudge) return
+    const ctx = this.smudge.getContext('2d')!
+    ctx.save()
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.beginPath()
+    ctx.arc(x, y, 34, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+    this.wipeProgress = Math.min(1, this.wipeProgress + 0.035)
+    if (this.wipeProgress > 0.2 && Math.random() < 0.2) parlorAudio.wipe()
+    if (this.wipeProgress >= 0.92) this.finishReveal()
+  }
+
+  private finishReveal(): void {
+    if (this.completed) return
+    this.stage = 'reveal'
+    this.shine = 0.01
+    if (this.smudge) {
+      const ctx = this.smudge.getContext('2d')!
+      ctx.clearRect(0, 0, this.smudge.width, this.smudge.height)
+    }
+    parlorAudio.combo()
+  }
+
+  private maybeAdvance(): void {
+    if (this.stage === 'linework' && this.lineCoverage() >= 0.85) {
+      this.stage = 'shader'
+      this.needleColor = this.flash?.colorsUsed.find((c) => c !== 'black') ?? 'crimson'
+      parlorAudio.combo()
+    }
+    if ((this.stage === 'shader' || this.opts.rush) && this.canWipe()) {
+      this.emitHud()
+    }
+  }
+
+  private armFlinch(): void {
+    if (this.flinchArmed || !this.opts.flinches) return
+    this.flinchArmed = true
+    const wait = this.opts.upgrades.balm ? 2800 : 1800
+    window.setTimeout(() => {
+      if (!this.running || this.stage === 'wipe' || this.stage === 'reveal') return
+      this.flinchState = 'telegraph'
+      this.flinchResolved = false
+      this.flinchTimer = this.opts.upgrades.balm ? 1.8 : 1.2
+      this.flinchTotal++
+      parlorAudio.flinch()
+    }, wait)
+  }
+
+  private burst(x: number, y: number, color: string, n: number): void {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2
+      const sp = 40 + Math.random() * 90
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 20,
+        life: 0.45 + Math.random() * 0.25,
+        max: 0.7,
+        color,
+        size: 2 + Math.random() * 3,
+      })
+    }
+  }
+
+  private loop = (): void => {
+    if (!this.running) return
+    const dt = 1 / 60
+    this.update(dt)
+    this.draw()
+    this.hudTick++
+    if (this.hudTick % 4 === 0) this.emitHud()
+    this.raf = requestAnimationFrame(this.loop)
+  }
+
+  private update(dt: number): void {
+    if (this.stampPop > 0) this.stampPop = Math.max(0, this.stampPop - dt * 2.4)
+    this.guidePhase = (this.guidePhase + dt * 18) % 20
+    this.jitter *= 0.86
+    if (this.flinchState === 'telegraph') {
+      this.flinchTimer -= dt
+      if (this.flinchTimer <= 0) {
+        this.flinchState = 'window'
+        this.flinchTimer = 0.6
+      }
+    } else if (this.flinchState === 'window') {
+      this.flinchTimer -= dt
+      if (this.drawing) {
+        this.jitter = 4
+        this.precisionDock = Math.min(0.2, this.precisionDock + dt * 0.12)
+      }
+      if (this.flinchTimer <= 0) {
+        if (!this.drawing) this.markFlinchDodge()
+        this.flinchState = 'none'
+      }
+    }
+    if (this.shine > 0 && this.shine < 1) {
+      this.shine = Math.min(1, this.shine + dt * 0.85)
+      if (this.shine >= 1 && !this.completed) {
+        this.completed = true
+        this.shine = 0
+        this.pointerOn = false
+        this.draw()
+        this.opts.onComplete(this.stats(), this.snapshot())
+      }
+    }
+    for (const p of this.particles) {
+      p.life -= dt
+      p.x += p.vx * dt
+      p.y += p.vy * dt
+      p.vy += 80 * dt
+    }
+    this.particles = this.particles.filter((p) => p.life > 0)
+  }
+
+  private draw(): void {
+    const ctx = this.ctx
+    ctx.clearRect(0, 0, this.cssW, this.cssH)
+    if (this.arm) this.drawCover(this.arm)
+    if (this.opts.coverUp && this.stage !== 'reveal') this.drawDoodle()
+    if (this.flash && this.stage !== 'stamp') this.drawTattoo()
+    if (this.smudge && this.stage !== 'reveal') ctx.drawImage(this.smudge, 0, 0, this.cssW, this.cssH)
+    if (this.stage === 'linework') this.drawGuides()
+    if (this.shine > 0) this.drawShine()
+    this.drawParticles()
+    if (this.pointerOn && (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe')) {
+      this.drawNeedle()
+    }
+    if (this.flinchState !== 'none') this.drawFlinchRing()
+  }
+
+  private drawCover(img: HTMLImageElement): void {
+    const ir = img.naturalWidth / img.naturalHeight
+    const cr = this.cssW / this.cssH
+    let dw = this.cssW
+    let dh = this.cssH
+    let dx = 0
+    let dy = 0
+    if (ir > cr) {
+      dw = this.cssH * ir
+      dx = (this.cssW - dw) / 2
+    } else {
+      dh = this.cssW / ir
+      dy = (this.cssH - dh) / 2
+    }
+    this.ctx.drawImage(img, dx, dy, dw, dh)
+  }
+
+  private drawDoodle(): void {
+    const ctx = this.ctx
+    const { x, y, s } = this.tattoo
+    ctx.save()
+    ctx.globalAlpha = this.stage === 'stamp' ? 0.55 : 0.28
+    ctx.strokeStyle = '#5b6b4a'
+    ctx.fillStyle = '#6d7d58'
+    ctx.lineWidth = 3
+    ctx.beginPath()
+    ctx.arc(x + s * 0.5, y + s * 0.48, s * 0.16, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(x + s * 0.44, y + s * 0.44, 2.4, 0, Math.PI * 2)
+    ctx.arc(x + s * 0.56, y + s * 0.44, 2.4, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.beginPath()
+    ctx.arc(x + s * 0.5, y + s * 0.52, s * 0.07, 0.15, Math.PI - 0.15)
+    ctx.stroke()
+    ctx.font = `700 ${Math.round(s * 0.08)}px Fredoka, sans-serif`
+    ctx.fillText('MOM?', x + s * 0.38, y + s * 0.74)
+    ctx.restore()
+    void this.doodleSeed
+  }
+
+  private drawTattoo(): void {
+    if (!this.flash) return
+    const ctx = this.ctx
+    const { x, y, s } = this.tattoo
+    const pop = this.stampPop > 0 ? 1 + this.stampPop * 0.08 : 1
+    const dx = x - (s * (pop - 1)) / 2
+    const dy = y - (s * (pop - 1)) / 2
+    const ds = s * pop
+
+    if (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe') {
+      ctx.save()
+      ctx.globalAlpha = this.stage === 'linework' ? 0.62 : 0.28
+      ctx.drawImage(this.flash.stencil, dx, dy, ds, ds)
+      ctx.restore()
+    }
+
+    if (this.lineMask && (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe' || this.stage === 'reveal')) {
+      this.blitMasked(this.flash.linework, this.lineMask, dx, dy, ds, this.stage === 'reveal' ? 0.0 : 1)
+    }
+
+    if (
+      this.colorMask &&
+      (this.stage === 'shader' || this.stage === 'wipe' || this.stage === 'reveal' || this.opts.rush)
+    ) {
+      this.blitMasked(this.flash.color, this.colorMask, dx, dy, ds, 1)
+    }
+
+    if (this.stage === 'reveal') {
+      this.blitMasked(this.flash.color, null, dx, dy, ds, 1)
+    }
+  }
+
+  private blitMasked(
+    art: HTMLCanvasElement,
+    mask: HTMLCanvasElement | null,
+    x: number,
+    y: number,
+    s: number,
+    alpha: number,
+  ): void {
+    if (alpha <= 0) return
+    const w = Math.max(1, Math.round(this.cssW))
+    const h = Math.max(1, Math.round(this.cssH))
+    if (!this.blitCanvas || this.blitCanvas.width !== w || this.blitCanvas.height !== h) {
+      this.blitCanvas = makeCanvas(w, h)
+    }
+    const tmp = this.blitCanvas
+    const tctx = tmp.getContext('2d')!
+    tctx.setTransform(1, 0, 0, 1, 0, 0)
+    tctx.globalCompositeOperation = 'source-over'
+    tctx.globalAlpha = 1
+    tctx.clearRect(0, 0, w, h)
+    tctx.drawImage(art, x, y, s, s)
+    if (mask) {
+      tctx.globalCompositeOperation = 'destination-in'
+      tctx.drawImage(mask, 0, 0)
+    }
+    this.ctx.save()
+    this.ctx.globalAlpha = alpha
+    this.ctx.globalCompositeOperation = 'multiply'
+    this.ctx.drawImage(tmp, 0, 0)
+    this.ctx.restore()
+    this.ctx.save()
+    this.ctx.globalAlpha = alpha * 0.82
+    this.ctx.drawImage(tmp, 0, 0)
+    this.ctx.restore()
+  }
+
+  private drawGuides(): void {
+    if (!this.flash) return
+    const ctx = this.ctx
+    const { x, y, s } = this.tattoo
+    ctx.save()
+    ctx.shadowColor = '#FFE08A'
+    ctx.shadowBlur = 14
+    ctx.globalAlpha = 0.88 + Math.sin(this.guidePhase / 3) * 0.12
+    ctx.drawImage(this.flash.guideArt, x, y, s, s)
+    ctx.drawImage(this.flash.guideArt, x, y, s, s)
+    ctx.restore()
+  }
+
+  private drawShine(): void {
+    const ctx = this.ctx
+    const x = -this.cssW + this.shine * this.cssW * 2.2
+    const g = ctx.createLinearGradient(x, 0, x + 70, this.cssH)
+    g.addColorStop(0, 'rgba(255,255,255,0)')
+    g.addColorStop(0.5, 'rgba(255,255,255,0.55)')
+    g.addColorStop(1, 'rgba(255,255,255,0)')
+    ctx.save()
+    ctx.globalCompositeOperation = 'screen'
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, this.cssW, this.cssH)
+    ctx.restore()
+  }
+
+  private drawParticles(): void {
+    const ctx = this.ctx
+    for (const p of this.particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.max)
+      ctx.fillStyle = p.color
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
+  }
+
+  private drawNeedle(): void {
+    const ctx = this.ctx
+    const x = this.pointerX
+    const y = this.pointerY
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(-0.7)
+    if (this.stage === 'wipe') {
+      ctx.fillStyle = '#FFF7E8'
+      ctx.strokeStyle = '#1C1B1A'
+      ctx.lineWidth = 2.5
+      ctx.beginPath()
+      ctx.roundRect(-18, -10, 36, 22, 4)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = '#E8D7B8'
+      ctx.fillRect(-14, -6, 28, 6)
+    } else {
+      ctx.fillStyle = '#2A2A2A'
+      ctx.strokeStyle = '#1C1B1A'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.roundRect(-7, -34, 14, 28, 4)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = '#C9CDD1'
+      ctx.fillRect(-3, -8, 6, 12)
+      ctx.strokeStyle = '#1C1B1A'
+      ctx.beginPath()
+      ctx.moveTo(0, 4)
+      ctx.lineTo(0, 16)
+      ctx.stroke()
+      ctx.fillStyle = INK_HEX[this.needleColor]
+      ctx.beginPath()
+      ctx.arc(0, 17, 2.2, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+  }
+
+  private markFlinchDodge(): void {
+    if (this.flinchResolved) return
+    this.flinchResolved = true
+    this.flinchDodged++
+    this.combo++
+    parlorAudio.combo()
+  }
+
+  private drawFlinchRing(): void {
+    const ctx = this.ctx
+    const pulse = 16 + Math.sin(performance.now() / 80) * 4
+    ctx.save()
+    ctx.strokeStyle = this.flinchState === 'window' ? '#E03131' : '#F5B82E'
+    ctx.lineWidth = 3
+    ctx.beginPath()
+    ctx.arc(this.pointerX, this.pointerY, pulse, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  private emitHud(): void {
+    if (this.disposed) return
+    this.opts.onHud({
+      stage: this.stage,
+      ink: this.ink,
+      speed: this.speed,
+      zone: this.zone,
+      lineCoverage: this.lineCoverage(),
+      colorCoverage: this.colorCoverage(),
+      wipe: this.wipeProgress,
+      combo: this.combo,
+      flinch: this.flinchState,
+      flinchText: this.flinchState === 'none' ? '' : 'Easy—tender spot!',
+      needleColor: this.needleColor,
+      canWipe: this.canWipe(),
+      shine: this.shine,
+    })
+  }
+}

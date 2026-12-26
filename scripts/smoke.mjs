@@ -1,0 +1,267 @@
+import puppeteer from 'puppeteer-core'
+import { mkdirSync } from 'node:fs'
+
+const BASE = process.env.PARLOR_URL ?? 'http://127.0.0.1:4173'
+const OUT = '/tmp/parlor-smoke'
+mkdirSync(OUT, { recursive: true })
+
+const ASSETS = [
+  'bg_lobby.jpg',
+  'arm_canvas.jpg',
+  'client_skater.jpg',
+  'client_biker.jpg',
+  'client_vip.jpg',
+  'flash_panther_rose.jpg',
+  'flash_dagger_rose.jpg',
+  'flash_eagle_banner.jpg',
+  'flash_koi_sakura.jpg',
+  'flash_stag_pines.jpg',
+  'flash_serpent_dagger.jpg',
+]
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+async function shot(page, name) {
+  await page.screenshot({ path: `${OUT}/${name}.png` })
+}
+
+async function sweepCanvas(page, { dipEvery = 8 } = {}) {
+  const canvas = await page.$('[data-testid="tattoo-canvas"]')
+  if (!canvas) return false
+  const box = await canvas.boundingBox()
+  if (!box) throw new Error('canvas box missing')
+  const left = box.x + box.width * 0.18
+  const right = box.x + box.width * 0.82
+  const top = box.y + box.height * 0.18
+  const bottom = box.y + box.height * 0.82
+  let stroke = 0
+  for (let y = top; y <= bottom; y += 10) {
+    const yJitter = y + ((stroke % 2) * 2)
+    await page.mouse.move(left, yJitter)
+    await page.mouse.down()
+    const steps = 18
+    for (let i = 1; i <= steps; i++) {
+      const x = left + ((right - left) * i) / steps
+      await page.mouse.move(x, yJitter + Math.sin(i / 2) * 1.5)
+    }
+    await page.mouse.up()
+    stroke++
+    const screen = await page.$('[data-testid="workbench-screen"]')
+    if (!screen) return true
+    const ink = await page.$eval('[data-testid="workbench-screen"]', (el) => Number(el.getAttribute('data-ink') || '1'))
+    if (ink < 0.35 || stroke % dipEvery === 0) {
+      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+      const cap = stage === 'shader' ? '[data-testid="ink-crimson"]' : '[data-testid="ink-black"]'
+      if (await page.$(cap)) await page.click(cap)
+    }
+  }
+  return true
+}
+
+async function waitFor(page, fn, timeout = 12000, label = 'condition') {
+  const start = Date.now()
+  while (Date.now() - start < timeout) {
+    if (await fn()) return
+    await sleep(120)
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
+
+async function main() {
+  const browser = await puppeteer.launch({
+    executablePath: '/usr/bin/google-chrome',
+    headless: 'new',
+    args: ['--no-sandbox', '--disable-gpu', '--window-size=390,844'],
+  })
+  const page = await browser.newPage()
+  await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+
+  const errors = []
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`))
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(`console: ${msg.text()}`)
+  })
+
+  await page.goto(BASE, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('[data-testid="title-screen"]', { timeout: 15000 })
+  await shot(page, '01-title')
+
+  const assetReport = await page.evaluate(async (files) => {
+    const results = []
+    for (const file of files) {
+      const img = new Image()
+      img.src = `./assets/${file}`
+      await img.decode().catch(() => {})
+      results.push({ file, w: img.naturalWidth, h: img.naturalHeight })
+    }
+    return results
+  }, ASSETS)
+  for (const row of assetReport) {
+    if (!(row.w > 0)) throw new Error(`Asset failed: ${row.file}`)
+  }
+
+  await page.click('[data-testid="flash-book"]')
+  await page.waitForSelector('[data-testid="flashbook-screen"]')
+  await shot(page, '02-flashbook')
+  const flashCount = await page.$$eval('[data-testid^="flash-card-"]', (els) => els.length)
+  if (flashCount !== 6) throw new Error(`Expected 6 flash cards, got ${flashCount}`)
+  await page.click('[data-testid="flash-back"]')
+  await page.waitForSelector('[data-testid="title-screen"]')
+
+  await page.click('[data-testid="studio-shop"]')
+  await page.waitForSelector('[data-testid="shop-screen"]')
+  await shot(page, '03-shop')
+  const upgradeCount = await page.$$eval('[data-testid^="upgrade-"]', (els) => els.length)
+  if (upgradeCount !== 5) throw new Error(`Expected 5 upgrades, got ${upgradeCount}`)
+  await page.click('[data-testid="shop-back"]')
+  await page.waitForSelector('[data-testid="title-screen"]')
+
+  await page.click('[data-testid="weekend-rush"]')
+  await page.waitForSelector('[data-testid="walkin-screen"]')
+  await shot(page, '04-rush-walkin')
+  await page.click('[data-testid="walkin-back"]')
+  await page.waitForSelector('[data-testid="title-screen"]')
+
+  await page.click('[data-testid="play-shift"]')
+  await page.waitForSelector('[data-testid="walkin-screen"]')
+  await shot(page, '05-walkin')
+  await page.click('[data-testid="stamp-stencil"]')
+  await page.waitForSelector('[data-testid="workbench-screen"]')
+  await waitFor(
+    page,
+    async () => {
+      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+      return stage === 'linework' || stage === 'shader'
+    },
+    10000,
+    'stencil stamp',
+  )
+  await shot(page, '06-stamped')
+  const lineworkStage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+  if (lineworkStage !== 'linework') throw new Error(`Expected linework stage, got ${lineworkStage}`)
+
+  await page.click('[data-testid="ink-black"]')
+  for (let pass = 0; pass < 4; pass++) {
+    await sweepCanvas(page)
+    const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+    const line = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-line')))
+    console.log('linework pass', pass, stage, line)
+    if (stage === 'shader' || line >= 0.85) break
+  }
+  await shot(page, '07-linework')
+
+  await waitFor(
+    page,
+    async () => {
+      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
+      return stage === 'shader' || stage === 'wipe' || stage === 'reveal'
+    },
+    8000,
+    'shader stage',
+  )
+
+  await page.click('[data-testid="machine-shader"]').catch(() => {})
+  await page.click('[data-testid="ink-crimson"]')
+  for (let pass = 0; pass < 5; pass++) {
+    await sweepCanvas(page, { dipEvery: 6 })
+    await page.click('[data-testid="ink-teal"]').catch(() => {})
+    await sweepCanvas(page, { dipEvery: 6 })
+    const color = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-color')))
+    const canWipe = await page.$('[data-testid="wipe-reveal"]:not([disabled])')
+    console.log('shader pass', pass, color, Boolean(canWipe))
+    if (canWipe || color >= 0.85) break
+  }
+  await shot(page, '08-shader')
+
+  await waitFor(
+    page,
+    async () => page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="wipe-reveal"]')
+      return btn instanceof HTMLButtonElement && !btn.disabled
+    }),
+    10000,
+    'wipe trigger',
+  )
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-testid="wipe-reveal"]')
+    if (!(btn instanceof HTMLButtonElement) || btn.disabled) throw new Error('wipe button unavailable')
+    btn.click()
+  })
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'wipe',
+    4000,
+    'wipe stage',
+  )
+  for (let i = 0; i < 8; i++) {
+    if (await page.$('[data-testid="payout-screen"]')) break
+    await sweepCanvas(page, { dipEvery: 99 })
+  }
+  await shot(page, '09-wipe')
+
+  await page.waitForSelector('[data-testid="payout-screen"]', { timeout: 12000 })
+  await shot(page, '10-payout')
+  const stars = await page.$$eval('[data-testid="star-row"] .star.on', (els) => els.length)
+  if (stars < 1) throw new Error('No stars on payout')
+  const cash = await page.$eval('[data-testid="cash-pill"]', (el) => Number((el.textContent || '').replace(/[^0-9]/g, '')))
+  if (!(cash > 0)) throw new Error(`Payout cash did not update, got ${cash}`)
+  const snapOk = await page.$eval('[data-testid="payout-snapshot"]', (img) => img instanceof HTMLImageElement && img.naturalWidth > 0)
+  if (!snapOk) throw new Error('Payout snapshot missing')
+
+  await page.click('[data-testid="save-portfolio"]')
+  await page.click('[data-testid="next-walkin"]')
+  await page.waitForSelector('[data-testid="walkin-screen"]')
+  await page.click('[data-testid="walkin-back"]')
+  await page.waitForSelector('[data-testid="title-screen"]')
+
+  await page.click('[data-testid="weekend-rush"]')
+  await page.waitForSelector('[data-testid="walkin-screen"]')
+  await page.click('[data-testid="stamp-stencil"]')
+  await page.waitForSelector('[data-testid="workbench-screen"]')
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'shader',
+    8000,
+    'rush ink stage',
+  )
+  await shot(page, '11-rush-workbench')
+  await page.click('[data-testid="ink-black"]')
+  for (let pass = 0; pass < 4; pass++) {
+    await sweepCanvas(page)
+    const canWipe = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="wipe-reveal"]')
+      return btn instanceof HTMLButtonElement && !btn.disabled
+    })
+    if (canWipe) break
+  }
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-testid="wipe-reveal"]')
+    if (btn instanceof HTMLButtonElement && !btn.disabled) btn.click()
+  })
+  for (let i = 0; i < 8; i++) {
+    if (await page.$('[data-testid="walkin-screen"]')) break
+    await sweepCanvas(page, { dipEvery: 99 })
+  }
+  await waitFor(
+    page,
+    async () => Boolean(await page.$('[data-testid="walkin-screen"]')),
+    10000,
+    'rush next walk-in',
+  )
+  await shot(page, '12-rush-next')
+
+  if (errors.length) {
+    console.error(errors.join('\n'))
+    throw new Error(`Browser errors: ${errors.length}`)
+  }
+
+  console.log(JSON.stringify({ ok: true, assets: assetReport, stars, errors }, null, 2))
+  await browser.close()
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

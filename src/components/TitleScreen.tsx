@@ -1,0 +1,42 @@
+import { assetUrl } from '../data'
+import { Hud } from './Hud'
+import type { SaveData } from '../types'
+
+interface Props {
+  save: SaveData
+  onMute: () => void
+  onPlay: () => void
+  onRush: () => void
+  onFlash: () => void
+  onShop: () => void
+}
+
+export function TitleScreen({ save, onMute, onPlay, onRush, onFlash, onShop }: Props) {
+  return (
+    <div className="screen" data-testid="title-screen">
+      <img className="bg-cover" src={assetUrl('bg_lobby.jpg')} alt="Sunlit Parlor lobby" />
+      <div className="scrim" />
+      <Hud save={save} onMute={onMute} />
+      <div className="banner">
+        <div className="stars">★ ★ ★</div>
+        <h1>PARLOR</h1>
+        <p>TATTOO STUDIO</p>
+        <div className="stars">★ ★ ★</div>
+      </div>
+      <div className="title-actions">
+        <button className="comic-btn crimson" data-testid="play-shift" onClick={onPlay}>
+          PLAY SHIFT
+        </button>
+        <button className="comic-btn teal" data-testid="weekend-rush" onClick={onRush}>
+          WEEKEND RUSH
+        </button>
+        <button className="comic-btn gold" data-testid="flash-book" onClick={onFlash}>
+          FLASH BOOK
+        </button>
+        <button className="comic-btn deep" data-testid="studio-shop" onClick={onShop}>
+          STUDIO
+        </button>
+      </div>
+    </div>
+  )
+}
