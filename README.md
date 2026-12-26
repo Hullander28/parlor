@@ -1,4 +1,4 @@
-# Parlor
+# Paragon Parlor
 
 A mobile-first portrait tattoo-craft arcade and studio tycoon. Walk-ins sit in the teal chair, you stamp flash, pull linework, pack color, wipe the piece, and grow the shop.
 

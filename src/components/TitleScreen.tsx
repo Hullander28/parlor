@@ -15,12 +15,12 @@ interface Props {
 export function TitleScreen({ save, onMute, onPlay, onRush, onFlash, onShop, onPortfolio }: Props) {
   return (
     <div className="screen" data-testid="title-screen">
-      <img className="bg-cover" src={assetUrl('bg_lobby.jpg')} alt="Sunlit Parlor lobby" />
+      <img className="bg-cover" src={assetUrl('bg_lobby.jpg')} alt="Sunlit Paragon Parlor lobby" />
       <div className="scrim" />
       <Hud save={save} onMute={onMute} />
       <div className="banner">
         <div className="stars">★ ★ ★</div>
-        <h1>PARLOR</h1>
+        <h1>PARAGON<br />PARLOR</h1>
         <p>TATTOO STUDIO</p>
         <div className="stars">★ ★ ★</div>
       </div>
@@ -42,6 +42,7 @@ export function TitleScreen({ save, onMute, onPlay, onRush, onFlash, onShop, onP
             STUDIO
           </button>
         </div>
+        <div id="parlor-iap-lobby" className="iap-host" data-testid="iap-lobby" />
       </div>
     </div>
   )

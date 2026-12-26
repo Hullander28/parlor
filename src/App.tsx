@@ -21,6 +21,7 @@ import {
   PRO_INKS,
 } from './data'
 import { loadImage } from './flashProcess'
+import { onSessionCompleted, remountIapBars, setMonetizationLifecycleHooks } from './monetization'
 import { loadSave, rememberPolaroid, writeSave } from './persist'
 import { scoreSession } from './scoring'
 import { polaroidFromSnapshot } from './skinTone'
@@ -80,6 +81,26 @@ export default function App() {
   useEffect(() => {
     parlorAudio.setMuted(save.muted)
   }, [save.muted])
+
+  // Pause game audio while an interstitial is on screen (native apps only).
+  useEffect(() => {
+    setMonetizationLifecycleHooks({
+      pause: () => {
+        parlorAudio.stopBuzz()
+      },
+    })
+  }, [])
+
+  // Lobby / Shop mount after boot, so (re)inject the native Remove Ads bar when they appear.
+  useEffect(() => {
+    if (screen === 'title' || screen === 'shop') remountIapBars()
+  }, [screen])
+
+  // Interstitial between sessions: only on the end-of-shift payout or the Weekend Rush results.
+  useEffect(() => {
+    if (screen === 'payout') onSessionCompleted('shift_complete')
+    else if (screen === 'rush-result') onSessionCompleted('rush_complete')
+  }, [screen])
 
   useEffect(() => {
     let cancelled = false
@@ -342,7 +363,7 @@ export default function App() {
       <div className="phone">
         {screen === 'boot' ? (
           <div className="boot" data-testid="boot-screen">
-            {bootError || 'PARLOR'}
+            {bootError || 'PARAGON PARLOR'}
           </div>
         ) : null}
         {screen === 'title' ? (

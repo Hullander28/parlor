@@ -26,7 +26,7 @@ export function FlashBook({ save, onMute, onBack, onUnlock }: Props) {
               {save.unlocked.length} / {FLASH.length}
             </div>
           </div>
-          <p className="meta">Six chapters of parlor flash. Master a piece to raise its stars.</p>
+          <p className="meta">Six chapters of Paragon Parlor flash. Master a piece to raise its stars.</p>
           <div className="chapter-tabs" data-testid="chapter-tabs">
             <button
               type="button"

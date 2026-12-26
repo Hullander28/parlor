@@ -130,6 +130,7 @@ export function StudioShop({ save, focusInk, onMute, onBack, onBuy, onBuyInk, on
             )
           })}
         </div>
+        <div id="parlor-iap-shop" className="iap-host" data-testid="iap-shop" />
         <button className="comic-btn cream" data-testid="shop-back" onClick={onBack} style={{ marginTop: 10 }}>
           BACK TO LOBBY
         </button>

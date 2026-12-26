@@ -26,7 +26,7 @@ function knownFlash(ids: string[] | undefined): FlashId[] {
 function migratePortfolio(entries: PortfolioEntry[] | undefined): PortfolioEntry[] {
   return (entries ?? []).map((entry) => ({
     ...entry,
-    name: entry.name || FLASH.find((piece) => piece.id === entry.flashId)?.name || 'Parlor Piece',
+    name: entry.name || FLASH.find((piece) => piece.id === entry.flashId)?.name || 'Paragon Parlor Piece',
     spot: entry.spot ?? 'arm',
     tone: (entry.tone ?? 'fair') as SkinToneId,
   }))
@@ -60,8 +60,47 @@ export function loadSave(): SaveData {
   }
 }
 
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; code?: number }
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  )
+}
+
+/**
+ * Saves progress without ever throwing. Portfolio Polaroids are JPEG data URLs, so a full
+ * localStorage quota is handled by dropping the oldest Polaroids one at a time and retrying.
+ */
 export function writeSave(save: SaveData): void {
-  localStorage.setItem(KEY, JSON.stringify(save))
+  let portfolio = [...(save.portfolio ?? [])]
+  for (;;) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ ...save, portfolio }))
+      if (portfolio.length !== (save.portfolio ?? []).length) {
+        // Keep the in-memory save in sync with what actually fit.
+        save.portfolio = portfolio
+      }
+      return
+    } catch (err) {
+      if (!isQuotaError(err) || portfolio.length === 0) {
+        if (portfolio.length > 0) {
+          // Unknown failure while Polaroids are present: drop them all and try once more.
+          portfolio = []
+          continue
+        }
+        return
+      }
+      let oldestIdx = 0
+      for (let i = 1; i < portfolio.length; i++) {
+        if ((portfolio[i].at ?? 0) < (portfolio[oldestIdx].at ?? 0)) oldestIdx = i
+      }
+      portfolio = portfolio.filter((_, i) => i !== oldestIdx)
+    }
+  }
 }
 
 export function hasUpgrade(save: SaveData, id: UpgradeId): boolean {

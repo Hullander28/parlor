@@ -9,6 +9,43 @@ export class ParlorAudio {
   private master: GainNode | null = null
   private buzz: BuzzHandle | null = null
   muted = false
+  private backgrounded = false
+  private lifecycleBound = false
+
+  constructor() {
+    this.bindLifecycle()
+  }
+
+  /** Suspend audio while the app/tab is backgrounded and resume on return (mute state preserved). */
+  private bindLifecycle(): void {
+    if (this.lifecycleBound || typeof document === 'undefined') return
+    this.lifecycleBound = true
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.suspendForBackground()
+      else this.resumeFromBackground()
+    })
+    window.addEventListener('pagehide', () => this.suspendForBackground())
+    window.addEventListener('pageshow', () => {
+      if (!document.hidden) this.resumeFromBackground()
+    })
+  }
+
+  private suspendForBackground(): void {
+    this.backgrounded = true
+    this.stopBuzz()
+    const ctx = this.ctx
+    if (ctx && ctx.state === 'running') {
+      ctx.suspend().catch(() => undefined)
+    }
+  }
+
+  private resumeFromBackground(): void {
+    this.backgrounded = false
+    const ctx = this.ctx
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => undefined)
+    }
+  }
 
   setMuted(muted: boolean): void {
     this.muted = muted
@@ -18,6 +55,7 @@ export class ParlorAudio {
 
   async unlock(): Promise<void> {
     const ctx = this.ensure()
+    if (this.backgrounded) return
     if (ctx.state === 'suspended') await ctx.resume()
   }
 

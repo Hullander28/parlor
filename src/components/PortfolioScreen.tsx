@@ -13,12 +13,36 @@ interface Props {
 }
 
 export function PortfolioScreen({ save, selected, onMute, onBack, onOpen, onClose, onDelete }: Props) {
-  const savePhoto = () => {
+  const savePhoto = async () => {
     if (!selected) return
+    const filename = `paragon-parlor-${selected.flashId}.jpg`
+    // Native apps (iOS WKWebView / Android WebView): hand the JPEG to the system share sheet,
+    // which offers "Save Image" to Photos. Plain <a download> does nothing inside app wrappers.
+    try {
+      const blob = await (await fetch(selected.thumb)).blob()
+      const file = new File([blob], filename, { type: 'image/jpeg' })
+      if (
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [file] })
+      ) {
+        try {
+          await navigator.share({ files: [file], title: 'Paragon Parlor Tattoo' })
+          return
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return
+          // fall through to download
+        }
+      }
+    } catch {
+      // fall through to download
+    }
     const link = document.createElement('a')
     link.href = selected.thumb
-    link.download = `parlor-${selected.flashId}.jpg`
+    link.download = filename
+    document.body.appendChild(link)
     link.click()
+    link.remove()
   }
 
   return (
@@ -69,7 +93,7 @@ export function PortfolioScreen({ save, selected, onMute, onBack, onOpen, onClos
               {bodySpot(selected.spot).label} · {skinTone(selected.tone).label} · {'★'.repeat(selected.stars)} · $
               {selected.pay}
             </p>
-            <button className="comic-btn teal" data-testid="save-photo" onClick={savePhoto}>
+            <button className="comic-btn teal" data-testid="save-photo" onClick={() => void savePhoto()}>
               SAVE PHOTO
             </button>
             <button className="comic-btn crimson" data-testid="delete-polaroid" onClick={() => onDelete(selected.at)}>
