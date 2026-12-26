@@ -29,6 +29,16 @@ const EMPTY_HUD: EngineHud = {
   needleColor: 'black',
   canWipe: false,
   shine: 0,
+  rotationDeg: 0,
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+}
+
+function formatDeg(deg: number): string {
+  const rounded = Math.round(deg)
+  if (rounded > 0) return `+${rounded}°`
+  return `${rounded}°`
 }
 
 export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, onDone }: Props) {
@@ -65,7 +75,6 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
     engine.start().then(() => {
       if (!alive) return
       setReady(true)
-      engine.stamp()
     })
     return () => {
       alive = false
@@ -78,9 +87,10 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
 
   const colors: InkColor[] = ['black', 'crimson', 'teal', 'gold']
   const used = flash.colors
+  const placing = hud.stage === 'stamp'
   const stageLabel =
     hud.stage === 'stamp'
-      ? 'STENCIL'
+      ? 'PLACE STENCIL'
       : hud.stage === 'linework'
         ? 'LINEWORK'
         : hud.stage === 'shader'
@@ -100,6 +110,10 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
       data-color={hud.colorCoverage.toFixed(3)}
       data-ink={hud.ink.toFixed(3)}
       data-wipe={hud.wipe.toFixed(3)}
+      data-rot={hud.rotationDeg.toFixed(1)}
+      data-scale={hud.scale.toFixed(3)}
+      data-ox={hud.offsetX.toFixed(1)}
+      data-oy={hud.offsetY.toFixed(1)}
     >
       <Hud
         save={save}
@@ -116,8 +130,13 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
           {hud.ink < 0.12 ? ' · DIP AN INK CAP' : ''}
         </div>
       </div>
-      <div className={`canvas-wrap ${hud.stage !== 'stamp' ? 'stamp-pop' : ''}`}>
+      <div className={`canvas-wrap ${placing ? 'placing' : 'stamp-pop'}`}>
         <canvas ref={canvasRef} data-testid="tattoo-canvas" />
+        {placing ? (
+          <div className="place-hint" data-testid="place-hint">
+            {mode === 'rush' ? 'CENTERED · NUDGE OR STAMP' : 'DRAG · TWIST · PINCH'}
+          </div>
+        ) : null}
         {hud.flinch !== 'none' ? (
           <div className="warn-bubble" data-testid="flinch-bubble">
             {hud.flinchText}
@@ -134,37 +153,102 @@ export function Workbench({ save, walkIn, flash, mode, rushLeft, combo, onMute, 
           </div>
         ) : null}
       </div>
-      <div className="meters">
-        <div className="meter">
-          <label>SPEED · {hud.zone.toUpperCase()}</label>
-          <div className="bar">
-            <span
-              className={`zone-${hud.zone}`}
-              style={{ width: `${Math.min(100, hud.speed / 4)}%` }}
+      {placing ? (
+        <div className="place-panel" data-testid="place-panel">
+          <div className="place-row">
+            <span className="place-label">ROTATE</span>
+            <button
+              className="nudge-btn"
+              data-testid="nudge-minus"
+              type="button"
+              onClick={() => engineRef.current?.nudgeRotation(-15)}
+            >
+              −15°
+            </button>
+            <input
+              className="place-slider"
+              data-testid="rotate-slider"
+              type="range"
+              min={-180}
+              max={180}
+              step={1}
+              value={Math.round(hud.rotationDeg)}
+              aria-label="Stencil rotation"
+              onChange={(e) => engineRef.current?.setRotation(Number(e.target.value))}
             />
+            <button
+              className="nudge-btn"
+              data-testid="nudge-plus"
+              type="button"
+              onClick={() => engineRef.current?.nudgeRotation(15)}
+            >
+              +15°
+            </button>
+            <span className="place-readout" data-testid="rotate-readout">
+              {formatDeg(hud.rotationDeg)}
+            </span>
+          </div>
+          <div className="place-row">
+            <span className="place-label">SIZE</span>
+            <input
+              className="place-slider"
+              data-testid="size-slider"
+              type="range"
+              min={0.7}
+              max={1.35}
+              step={0.01}
+              value={hud.scale}
+              aria-label="Stencil size"
+              onChange={(e) => engineRef.current?.setScale(Number(e.target.value))}
+            />
+            <span className="place-readout" data-testid="size-readout">
+              {hud.scale.toFixed(2)}×
+            </span>
+            <button
+              className="nudge-btn reset"
+              data-testid="placement-reset"
+              type="button"
+              onClick={() => engineRef.current?.resetPlacement()}
+            >
+              RESET
+            </button>
           </div>
         </div>
-        <div className="meter">
-          <label>NEEDLE INK</label>
-          <div className="bar">
-            <span className="ink-fill" style={{ width: `${Math.round(hud.ink * 100)}%` }} />
+      ) : (
+        <>
+          <div className="meters">
+            <div className="meter">
+              <label>SPEED · {hud.zone.toUpperCase()}</label>
+              <div className="bar">
+                <span
+                  className={`zone-${hud.zone}`}
+                  style={{ width: `${Math.min(100, hud.speed / 4)}%` }}
+                />
+              </div>
+            </div>
+            <div className="meter">
+              <label>NEEDLE INK</label>
+              <div className="bar">
+                <span className="ink-fill" style={{ width: `${Math.round(hud.ink * 100)}%` }} />
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
-      <div className="tray">
-        {colors.map((color) => (
-          <button
-            key={color}
-            className={`ink-cap ${color} ${hud.needleColor === color ? 'hot' : ''}`}
-            data-testid={`ink-${color}`}
-            aria-label={`${color} ink cap`}
-            style={{ opacity: used.includes(color) || color === 'black' ? 1 : 0.45 }}
-            onClick={() => engineRef.current?.dip(color)}
-          />
-        ))}
-      </div>
-      {!ready || hud.stage === 'stamp' ? (
-        <div className="title-actions">
+          <div className="tray">
+            {colors.map((color) => (
+              <button
+                key={color}
+                className={`ink-cap ${color} ${hud.needleColor === color ? 'hot' : ''}`}
+                data-testid={`ink-${color}`}
+                aria-label={`${color} ink cap`}
+                style={{ opacity: used.includes(color) || color === 'black' ? 1 : 0.45 }}
+                onClick={() => engineRef.current?.dip(color)}
+              />
+            ))}
+          </div>
+        </>
+      )}
+      {!ready || placing ? (
+        <div className="title-actions place-stamp">
           <button
             className="comic-btn crimson"
             data-testid="stamp-on-arm"

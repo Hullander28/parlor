@@ -107,6 +107,13 @@ export interface WorkStats {
   inkDips: number
 }
 
+export interface StencilPlacement {
+  offsetX: number
+  offsetY: number
+  rotationDeg: number
+  scale: number
+}
+
 export interface ProcessedFlash {
   color: HTMLCanvasElement
   stencil: HTMLCanvasElement

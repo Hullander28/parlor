@@ -60,7 +60,7 @@ export function WalkInScreen({
       </div>
       <div className="title-actions">
         <button className="comic-btn crimson" data-testid="stamp-stencil" onClick={onStamp}>
-          STAMP STENCIL
+          PLACE STENCIL
         </button>
         <button className="comic-btn cream" data-testid="walkin-back" onClick={onBack}>
           BACK TO LOBBY

@@ -60,6 +60,65 @@ async function sweepCanvas(page, { dipEvery = 8 } = {}) {
   return true
 }
 
+async function setRange(page, selector, value) {
+  await page.$eval(
+    selector,
+    (el, next) => {
+      const input = el
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, String(next))
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    },
+    value,
+  )
+}
+
+async function placeStencil(page, { rotate = 35, scale = 1.12, drag = true } = {}) {
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'stamp',
+    10000,
+    'stencil placement',
+  )
+  if (drag) {
+    const canvas = await page.$('[data-testid="tattoo-canvas"]')
+    const box = await canvas.boundingBox()
+    if (!box) throw new Error('canvas box missing during placement')
+    const startX = box.x + box.width * 0.5
+    const startY = box.y + box.height * 0.5
+    const beforeX = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-ox')))
+    const beforeY = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-oy')))
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX + 28, startY + 16, { steps: 8 })
+    await page.mouse.up()
+    await sleep(80)
+    const afterX = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-ox')))
+    const afterY = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-oy')))
+    if (Math.hypot(afterX - beforeX, afterY - beforeY) < 8) {
+      throw new Error(`Stencil drag did not move placement (${beforeX},${beforeY}) -> (${afterX},${afterY})`)
+    }
+  }
+  await setRange(page, '[data-testid="rotate-slider"]', rotate)
+  await waitFor(
+    page,
+    async () => Math.abs(Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-rot'))) - rotate) < 0.6,
+    4000,
+    'rotation',
+  )
+  const readout = await page.$eval('[data-testid="rotate-readout"]', (el) => el.textContent || '')
+  if (!readout.includes(String(rotate))) throw new Error(`Rotate readout missing ${rotate}: ${readout}`)
+  await setRange(page, '[data-testid="size-slider"]', scale)
+  await waitFor(
+    page,
+    async () => Math.abs(Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-scale'))) - scale) < 0.02,
+    4000,
+    'scale',
+  )
+  await page.click('[data-testid="stamp-on-arm"]')
+}
+
 async function waitFor(page, fn, timeout = 12000, label = 'condition') {
   const start = Date.now()
   while (Date.now() - start < timeout) {
@@ -129,6 +188,8 @@ async function main() {
   await shot(page, '05-walkin')
   await page.click('[data-testid="stamp-stencil"]')
   await page.waitForSelector('[data-testid="workbench-screen"]')
+  await shot(page, '06-place')
+  await placeStencil(page, { rotate: 35, scale: 1.12, drag: true })
   await waitFor(
     page,
     async () => {
@@ -220,6 +281,18 @@ async function main() {
   await page.waitForSelector('[data-testid="walkin-screen"]')
   await page.click('[data-testid="stamp-stencil"]')
   await page.waitForSelector('[data-testid="workbench-screen"]')
+  await waitFor(
+    page,
+    async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'stamp',
+    8000,
+    'rush placement',
+  )
+  const rushRot = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-rot')))
+  const rushScale = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-scale')))
+  if (Math.abs(rushRot) > 0.1 || Math.abs(rushScale - 1) > 0.01) {
+    throw new Error(`Rush stencil should start centered, got rot ${rushRot} scale ${rushScale}`)
+  }
+  await page.click('[data-testid="stamp-on-arm"]')
   await waitFor(
     page,
     async () => (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))) === 'shader',

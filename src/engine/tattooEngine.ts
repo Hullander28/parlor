@@ -7,6 +7,7 @@ import type {
   ProcessedFlash,
   SpeedZone,
   Stage,
+  StencilPlacement,
   WorkStats,
 } from '../types'
 
@@ -31,6 +32,10 @@ export interface EngineHud {
   needleColor: InkColor
   canWipe: boolean
   shine: number
+  rotationDeg: number
+  scale: number
+  offsetX: number
+  offsetY: number
 }
 
 interface Particle {
@@ -111,7 +116,21 @@ export class TattooEngine {
   private combo = 0
   private inkDips = 0
 
-  private tattoo = { x: 0, y: 0, s: 0 }
+  private base = { cx: 0, cy: 0, s: 0 }
+  private doodle = { x: 0, y: 0, s: 0 }
+  private place: StencilPlacement = { offsetX: 0, offsetY: 0, rotationDeg: 0, scale: 1 }
+  private pointers = new Map<number, { x: number; y: number }>()
+  private drag: { x: number; y: number; ox: number; oy: number } | null = null
+  private gesture: {
+    dist: number
+    angle: number
+    scale: number
+    rotation: number
+    midX: number
+    midY: number
+    offsetX: number
+    offsetY: number
+  } | null = null
   private stampPop = 0
   private shine = 0
   private wipeProgress = 0
@@ -176,17 +195,52 @@ export class TattooEngine {
     this.canvas.width = Math.round(cssW * this.dpr)
     this.canvas.height = Math.round(cssH * this.dpr)
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
+    const prev = this.base.s
     this.layoutTattoo()
+    if (prev > 0) {
+      const k = this.base.s / prev
+      this.place.offsetX *= k
+      this.place.offsetY *= k
+    }
+    this.clampPlacement()
     this.rebuildMasks()
+  }
+
+  setRotation(deg: number): void {
+    if (this.stage !== 'stamp') return
+    this.place.rotationDeg = this.normalizeDeg(deg)
+    this.emitHud()
+  }
+
+  nudgeRotation(delta: number): void {
+    this.setRotation(this.place.rotationDeg + delta)
+  }
+
+  setScale(scale: number): void {
+    if (this.stage !== 'stamp') return
+    this.place.scale = Math.max(0.7, Math.min(1.35, scale))
+    this.clampPlacement()
+    this.emitHud()
+  }
+
+  resetPlacement(): void {
+    if (this.stage !== 'stamp') return
+    this.place = { offsetX: 0, offsetY: 0, rotationDeg: 0, scale: 1 }
+    this.emitHud()
   }
 
   stamp(): void {
     if (this.stage !== 'stamp') return
+    this.clampPlacement()
+    this.rebuildMasks()
     this.stage = this.opts.rush ? 'shader' : 'linework'
     this.stampPop = 1
     this.needleColor = 'black'
+    this.drag = null
+    this.gesture = null
     parlorAudio.stamp()
-    this.burst(this.tattoo.x + this.tattoo.s / 2, this.tattoo.y + this.tattoo.s / 2, '#7A3CB0', 18)
+    const frame = this.frame()
+    this.burst(frame.cx, frame.cy, '#7A3CB0', 18)
     if (this.opts.flinches) this.armFlinch()
     this.emitHud()
   }
@@ -257,11 +311,43 @@ export class TattooEngine {
 
   private layoutTattoo(): void {
     const size = Math.min(this.cssW, this.cssH) * 0.72
-    this.tattoo = {
-      x: (this.cssW - size) / 2,
-      y: (this.cssH - size) / 2 + this.cssH * 0.01,
-      s: size,
+    const x = (this.cssW - size) / 2
+    const y = (this.cssH - size) / 2 + this.cssH * 0.01
+    this.doodle = { x, y, s: size }
+    this.base = { cx: x + size / 2, cy: y + size / 2, s: size }
+  }
+
+  private frame(pop = 1): { cx: number; cy: number; size: number; rot: number } {
+    return {
+      cx: this.base.cx + this.place.offsetX,
+      cy: this.base.cy + this.place.offsetY,
+      size: this.base.s * this.place.scale * pop,
+      rot: (this.place.rotationDeg * Math.PI) / 180,
     }
+  }
+
+  private normalizeDeg(deg: number): number {
+    let next = deg
+    while (next > 180) next -= 360
+    while (next < -180) next += 360
+    return next
+  }
+
+  private clampPlacement(): void {
+    const inset = 16
+    const cx = Math.max(inset, Math.min(this.cssW - inset, this.base.cx + this.place.offsetX))
+    const cy = Math.max(inset, Math.min(this.cssH - inset, this.base.cy + this.place.offsetY))
+    this.place.offsetX = cx - this.base.cx
+    this.place.offsetY = cy - this.base.cy
+    this.place.scale = Math.max(0.7, Math.min(1.35, this.place.scale))
+    this.place.rotationDeg = this.normalizeDeg(this.place.rotationDeg)
+  }
+
+  private drawPlaced(ctx: CanvasRenderingContext2D, art: CanvasImageSource, pop = 1): void {
+    const f = this.frame(pop)
+    ctx.translate(f.cx, f.cy)
+    ctx.rotate(f.rot)
+    ctx.drawImage(art, -f.size / 2, -f.size / 2, f.size, f.size)
   }
 
   private rebuildMasks(): void {
@@ -277,8 +363,12 @@ export class TattooEngine {
     const placedColor = makeCanvas(w, h)
     const lctx = placedLine.getContext('2d', { willReadFrequently: true })!
     const cctx = placedColor.getContext('2d', { willReadFrequently: true })!
-    lctx.drawImage(this.flash.linework, this.tattoo.x, this.tattoo.y, this.tattoo.s, this.tattoo.s)
-    cctx.drawImage(this.flash.color, this.tattoo.x, this.tattoo.y, this.tattoo.s, this.tattoo.s)
+    lctx.save()
+    this.drawPlaced(lctx, this.flash.linework)
+    lctx.restore()
+    cctx.save()
+    this.drawPlaced(cctx, this.flash.color)
+    cctx.restore()
     const lineData = lctx.getImageData(0, 0, w, h).data
     const colorData = cctx.getImageData(0, 0, w, h).data
     for (let y = 0; y < h; y += 4) {
@@ -306,6 +396,57 @@ export class TattooEngine {
     window.removeEventListener('resize', this.onResize)
   }
 
+  private beginPlacementGesture(): void {
+    const pts = [...this.pointers.values()]
+    if (pts.length >= 2) {
+      const a = pts[0]
+      const b = pts[1]
+      this.drag = null
+      this.gesture = {
+        dist: Math.max(8, dist(a.x, a.y, b.x, b.y)),
+        angle: Math.atan2(b.y - a.y, b.x - a.x),
+        scale: this.place.scale,
+        rotation: this.place.rotationDeg,
+        midX: (a.x + b.x) / 2,
+        midY: (a.y + b.y) / 2,
+        offsetX: this.place.offsetX,
+        offsetY: this.place.offsetY,
+      }
+      return
+    }
+    this.gesture = null
+    const only = pts[0]
+    if (!only) {
+      this.drag = null
+      return
+    }
+    this.drag = { x: only.x, y: only.y, ox: this.place.offsetX, oy: this.place.offsetY }
+  }
+
+  private applyPlacementGesture(): void {
+    const pts = [...this.pointers.values()]
+    if (pts.length >= 2 && this.gesture) {
+      const a = pts[0]
+      const b = pts[1]
+      const span = Math.max(8, dist(a.x, a.y, b.x, b.y))
+      const angle = Math.atan2(b.y - a.y, b.x - a.x)
+      let delta = ((angle - this.gesture.angle) * 180) / Math.PI
+      delta = this.normalizeDeg(delta)
+      this.place.scale = this.gesture.scale * (span / this.gesture.dist)
+      this.place.rotationDeg = this.gesture.rotation + delta
+      this.place.offsetX = this.gesture.offsetX + ((a.x + b.x) / 2 - this.gesture.midX)
+      this.place.offsetY = this.gesture.offsetY + ((a.y + b.y) / 2 - this.gesture.midY)
+      this.clampPlacement()
+      return
+    }
+    if (pts.length === 1 && this.drag) {
+      const only = pts[0]
+      this.place.offsetX = this.drag.ox + (only.x - this.drag.x)
+      this.place.offsetY = this.drag.oy + (only.y - this.drag.y)
+      this.clampPlacement()
+    }
+  }
+
   private onResize = (): void => {
     this.resize()
   }
@@ -322,9 +463,15 @@ export class TattooEngine {
     e.preventDefault()
     this.canvas.setPointerCapture(e.pointerId)
     const p = this.localPoint(e)
+    this.pointers.set(e.pointerId, p)
     this.pointerOn = true
     this.pointerX = p.x
     this.pointerY = p.y
+    if (this.stage === 'stamp') {
+      this.beginPlacementGesture()
+      this.emitHud()
+      return
+    }
     this.drawing = true
     this.lastX = p.x
     this.lastY = p.y
@@ -335,9 +482,17 @@ export class TattooEngine {
 
   private onMove = (e: PointerEvent): void => {
     const p = this.localPoint(e)
+    if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, p)
     this.pointerX = p.x
     this.pointerY = p.y
     this.pointerOn = true
+    if (this.stage === 'stamp') {
+      if (!this.pointers.has(e.pointerId)) return
+      e.preventDefault()
+      this.applyPlacementGesture()
+      this.emitHud()
+      return
+    }
     if (!this.drawing) return
     e.preventDefault()
     const now = performance.now()
@@ -357,7 +512,14 @@ export class TattooEngine {
     this.lastT = now
   }
 
-  private onUp = (): void => {
+  private onUp = (e: PointerEvent): void => {
+    this.pointers.delete(e.pointerId)
+    if (this.stage === 'stamp') {
+      this.beginPlacementGesture()
+      if (this.pointers.size === 0) this.pointerOn = false
+      this.emitHud()
+      return
+    }
     if (this.drawing && this.flinchState === 'window') {
       this.markFlinchDodge()
     }
@@ -588,9 +750,13 @@ export class TattooEngine {
     ctx.clearRect(0, 0, this.cssW, this.cssH)
     if (this.arm) this.drawCover(this.arm)
     if (this.opts.coverUp && this.stage !== 'reveal') this.drawDoodle()
-    if (this.flash && this.stage !== 'stamp') this.drawTattoo()
-    if (this.smudge && this.stage !== 'reveal') ctx.drawImage(this.smudge, 0, 0, this.cssW, this.cssH)
+    if (this.flash && this.stage === 'stamp') this.drawPlacement()
+    else if (this.flash) this.drawTattoo()
+    if (this.smudge && this.stage !== 'reveal' && this.stage !== 'stamp') {
+      ctx.drawImage(this.smudge, 0, 0, this.cssW, this.cssH)
+    }
     if (this.stage === 'linework') this.drawGuides()
+    if (this.stage === 'stamp') this.drawPlacementFrame()
     if (this.shine > 0) this.drawShine()
     this.drawParticles()
     if (this.pointerOn && (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe')) {
@@ -618,7 +784,7 @@ export class TattooEngine {
 
   private drawDoodle(): void {
     const ctx = this.ctx
-    const { x, y, s } = this.tattoo
+    const { x, y, s } = this.doodle
     ctx.save()
     ctx.globalAlpha = this.stage === 'stamp' ? 0.55 : 0.28
     ctx.strokeStyle = '#5b6b4a'
@@ -640,45 +806,97 @@ export class TattooEngine {
     void this.doodleSeed
   }
 
+  private drawPlacement(): void {
+    if (!this.flash) return
+    const ctx = this.ctx
+    ctx.save()
+    ctx.globalAlpha = 0.78
+    this.drawPlaced(ctx, this.flash.stencil)
+    ctx.restore()
+  }
+
+  private drawPlacementFrame(): void {
+    const ctx = this.ctx
+    const f = this.frame()
+    const pad = 8
+    const half = f.size / 2 + pad
+    ctx.save()
+    ctx.translate(f.cx, f.cy)
+    ctx.rotate(f.rot)
+    ctx.strokeStyle = '#1C1B1A'
+    ctx.lineWidth = 2.5
+    ctx.setLineDash([8, 5])
+    ctx.strokeRect(-half, -half, half * 2, half * 2)
+    ctx.setLineDash([])
+    const corners: [number, number][] = [
+      [-half, -half],
+      [half, -half],
+      [half, half],
+      [-half, half],
+    ]
+    for (const [x, y] of corners) {
+      ctx.fillStyle = '#F5B82E'
+      ctx.strokeStyle = '#1C1B1A'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.rect(x - 6, y - 6, 12, 12)
+      ctx.fill()
+      ctx.stroke()
+    }
+    ctx.strokeStyle = '#1C1B1A'
+    ctx.fillStyle = '#FFF7E8'
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.arc(half + 2, -half - 2, 11, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(half + 2, -half - 2, 6, -0.4, Math.PI * 1.35)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(half + 8, -half - 8)
+    ctx.lineTo(half + 12, -half - 3)
+    ctx.lineTo(half + 4, -half - 2)
+    ctx.closePath()
+    ctx.fillStyle = '#E03131'
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
+
   private drawTattoo(): void {
     if (!this.flash) return
     const ctx = this.ctx
-    const { x, y, s } = this.tattoo
     const pop = this.stampPop > 0 ? 1 + this.stampPop * 0.08 : 1
-    const dx = x - (s * (pop - 1)) / 2
-    const dy = y - (s * (pop - 1)) / 2
-    const ds = s * pop
 
     if (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe') {
       ctx.save()
       ctx.globalAlpha = this.stage === 'linework' ? 0.62 : 0.28
-      ctx.drawImage(this.flash.stencil, dx, dy, ds, ds)
+      this.drawPlaced(ctx, this.flash.stencil, pop)
       ctx.restore()
     }
 
     if (this.lineMask && (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe' || this.stage === 'reveal')) {
-      this.blitMasked(this.flash.linework, this.lineMask, dx, dy, ds, this.stage === 'reveal' ? 0.0 : 1)
+      this.blitMasked(this.flash.linework, this.lineMask, this.stage === 'reveal' ? 0.0 : 1)
     }
 
     if (
       this.colorMask &&
       (this.stage === 'shader' || this.stage === 'wipe' || this.stage === 'reveal' || this.opts.rush)
     ) {
-      this.blitMasked(this.flash.color, this.colorMask, dx, dy, ds, 1)
+      this.blitMasked(this.flash.color, this.colorMask, 1)
     }
 
     if (this.stage === 'reveal') {
-      this.blitMasked(this.flash.color, null, dx, dy, ds, 1)
+      this.blitMasked(this.flash.color, null, 1)
     }
   }
 
   private blitMasked(
     art: HTMLCanvasElement,
     mask: HTMLCanvasElement | null,
-    x: number,
-    y: number,
-    s: number,
     alpha: number,
+    pop = 1,
   ): void {
     if (alpha <= 0) return
     const w = Math.max(1, Math.round(this.cssW))
@@ -692,7 +910,9 @@ export class TattooEngine {
     tctx.globalCompositeOperation = 'source-over'
     tctx.globalAlpha = 1
     tctx.clearRect(0, 0, w, h)
-    tctx.drawImage(art, x, y, s, s)
+    tctx.save()
+    this.drawPlaced(tctx, art, pop)
+    tctx.restore()
     if (mask) {
       tctx.globalCompositeOperation = 'destination-in'
       tctx.drawImage(mask, 0, 0)
@@ -711,13 +931,15 @@ export class TattooEngine {
   private drawGuides(): void {
     if (!this.flash) return
     const ctx = this.ctx
-    const { x, y, s } = this.tattoo
     ctx.save()
     ctx.shadowColor = '#FFE08A'
     ctx.shadowBlur = 14
     ctx.globalAlpha = 0.88 + Math.sin(this.guidePhase / 3) * 0.12
-    ctx.drawImage(this.flash.guideArt, x, y, s, s)
-    ctx.drawImage(this.flash.guideArt, x, y, s, s)
+    const f = this.frame()
+    ctx.translate(f.cx, f.cy)
+    ctx.rotate(f.rot)
+    ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
+    ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
     ctx.restore()
   }
 
@@ -823,6 +1045,10 @@ export class TattooEngine {
       needleColor: this.needleColor,
       canWipe: this.canWipe(),
       shine: this.shine,
+      rotationDeg: this.place.rotationDeg,
+      scale: this.place.scale,
+      offsetX: this.place.offsetX,
+      offsetY: this.place.offsetY,
     })
   }
 }
