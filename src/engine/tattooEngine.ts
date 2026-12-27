@@ -158,10 +158,10 @@ export class TattooEngine {
   private jitter = 0
 
   private particles: Particle[] = []
-  private doodleSeed = 1
   private completed = false
   private disposed = false
   private hudTick = 0
+  private lastHud: EngineHud | null = null
   private blitCanvas: HTMLCanvasElement | null = null
   private guidePhase = 0
 
@@ -204,13 +204,30 @@ export class TattooEngine {
     const parent = this.canvas.parentElement
     const cssW = Math.max(280, parent?.clientWidth ?? 360)
     const cssH = Math.round(cssW * 0.75)
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    // Mobile browsers fire resize when the address bar shows/hides without changing the canvas
+    // box. Rebuilding masks in that case used to wipe the player's progress, so skip no-op resizes.
+    if (
+      cssW === this.cssW &&
+      cssH === this.cssH &&
+      dpr === this.dpr &&
+      this.canvas.width === Math.round(cssW * dpr)
+    ) {
+      return
+    }
+    const prevW = this.cssW
+    const prevH = this.cssH
+    const keepProgress = this.stage !== 'stamp' && prevW > 0 && prevH > 0 && !!this.lineMask && !!this.colorMask
+    const prevLine = keepProgress ? this.lineMask : null
+    const prevColor = keepProgress ? this.colorMask : null
+    const prevSmudge = keepProgress ? this.smudge : null
     this.cssW = cssW
     this.cssH = cssH
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2)
+    this.dpr = dpr
     this.canvas.style.width = `${cssW}px`
     this.canvas.style.height = `${cssH}px`
-    this.canvas.width = Math.round(cssW * this.dpr)
-    this.canvas.height = Math.round(cssH * this.dpr)
+    this.canvas.width = Math.round(cssW * dpr)
+    this.canvas.height = Math.round(cssH * dpr)
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
     const prev = this.base.s
     this.layoutTattoo()
@@ -221,6 +238,41 @@ export class TattooEngine {
     }
     this.clampPlacement()
     this.rebuildMasks()
+    if (keepProgress && prevLine && prevColor) {
+      // Carry the drawn ink over by rescaling the old masks onto the new canvas size.
+      this.rescaleMask(prevLine, this.lineMask)
+      this.rescaleMask(prevColor, this.colorMask)
+      if (prevSmudge) this.rescaleMask(prevSmudge, this.smudge)
+      this.markSamplesFromMask(this.lineMask, this.lineSamples)
+      this.markSamplesFromMask(this.colorMask, this.colorSamples)
+      this.emitHud()
+    }
+  }
+
+  private rescaleMask(from: HTMLCanvasElement, to: HTMLCanvasElement | null): void {
+    if (!to) return
+    const ctx = to.getContext('2d')
+    if (!ctx) return
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(from, 0, 0, from.width, from.height, 0, 0, to.width, to.height)
+    ctx.restore()
+  }
+
+  /** Re-derive sample hits from a restored mask so coverage survives a resize or rotation. */
+  private markSamplesFromMask(mask: HTMLCanvasElement | null, samples: Sample[]): void {
+    if (!mask) return
+    const ctx = mask.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return
+    const w = mask.width
+    const h = mask.height
+    const data = ctx.getImageData(0, 0, w, h).data
+    for (const s of samples) {
+      const x = Math.max(0, Math.min(w - 1, Math.round(s.x)))
+      const y = Math.max(0, Math.min(h - 1, Math.round(s.y)))
+      if (data[(y * w + x) * 4 + 3] > 40) s.hit = true
+    }
   }
 
   setRotation(deg: number): void {
@@ -558,20 +610,37 @@ export class TattooEngine {
     }
     if (!this.drawing) return
     e.preventDefault()
-    const now = performance.now()
+    // Touchscreens can deliver several samples per pointermove; using them keeps fast curves smooth.
+    let samples: PointerEvent[] = [e]
+    if (typeof e.getCoalescedEvents === 'function') {
+      const coalesced = e.getCoalescedEvents()
+      if (coalesced.length > 0) samples = coalesced
+    }
+    for (const sample of samples) {
+      const q = sample === e ? p : this.localPoint(sample)
+      this.strokeTo(q.x, q.y, sample.timeStamp || performance.now())
+    }
+    this.pointerX = this.lastX
+    this.pointerY = this.lastY
+  }
+
+  private strokeTo(x: number, y: number, timeStamp: number): void {
+    // Fall back to the frame clock if the event timestamp is missing or out of order.
+    const now = timeStamp > this.lastT ? timeStamp : performance.now()
     const dt = Math.max(8, now - this.lastT)
-    const d = dist(p.x, p.y, this.lastX, this.lastY)
+    const d = dist(x, y, this.lastX, this.lastY)
+    if (d < 0.01 && this.stage !== 'wipe') return
     this.speed = (d / dt) * 1000
     this.updateZone()
-    if (this.stage === 'wipe') this.wipeAt(p.x, p.y)
+    if (this.stage === 'wipe') this.wipeAt(x, y)
     else if (this.stage === 'linework' || this.stage === 'shader') {
-      this.paint(this.lastX, this.lastY, p.x, p.y)
+      this.paint(this.lastX, this.lastY, x, y)
       this.moveMs += dt
       if (this.zone === 'sweet') this.sweetMs += dt
       parlorAudio.startBuzz(this.speed)
     }
-    this.lastX = p.x
-    this.lastY = p.y
+    this.lastX = x
+    this.lastY = y
     this.lastT = now
   }
 
@@ -871,7 +940,6 @@ export class TattooEngine {
     ctx.font = `700 ${Math.round(s * 0.08)}px Fredoka, sans-serif`
     ctx.fillText('MOM?', x + s * 0.38, y + s * 0.74)
     ctx.restore()
-    void this.doodleSeed
   }
 
   private drawPlacement(): void {
@@ -1143,7 +1211,7 @@ export class TattooEngine {
 
   private emitHud(): void {
     if (this.disposed) return
-    this.opts.onHud({
+    const next: EngineHud = {
       stage: this.stage,
       ink: this.ink,
       speed: this.speed,
@@ -1164,6 +1232,10 @@ export class TattooEngine {
       flipX: this.place.flipX,
       spot: this.spot.id,
       flowBonus: this.stage === 'stamp' ? this.inFlowZone() : this.flowLocked,
-    })
+    }
+    const prev = this.lastHud
+    if (prev && (Object.keys(next) as (keyof EngineHud)[]).every((key) => prev[key] === next[key])) return
+    this.lastHud = next
+    this.opts.onHud(next)
   }
 }

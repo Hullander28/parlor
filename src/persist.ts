@@ -1,5 +1,13 @@
-import { FLASH, STARTING_UNLOCKS, STARTER_INKS } from './data'
-import type { FlashId, InkColor, PortfolioEntry, SaveData, SkinToneId, UpgradeId } from './types'
+import { FLASH, INKS, STARTING_UNLOCKS, STARTER_INKS, UPGRADES } from './data'
+import type {
+  BodySpotId,
+  FlashId,
+  InkColor,
+  PortfolioEntry,
+  SaveData,
+  SkinToneId,
+  UpgradeId,
+} from './types'
 
 const KEY = 'parlor-save-v1'
 const FLASH_IDS = new Set(FLASH.map((piece) => piece.id))
@@ -19,40 +27,90 @@ export function defaultSave(): SaveData {
   }
 }
 
-function knownFlash(ids: string[] | undefined): FlashId[] {
-  return (ids ?? []).filter((id): id is FlashId => FLASH_IDS.has(id as FlashId))
+const SPOT_IDS = new Set<string>(['arm', 'back', 'leg'])
+const TONE_IDS = new Set<string>(['fair', 'olive', 'tan', 'deep'])
+const INK_IDS = new Set<string>(INKS.map((ink) => ink.id))
+const UPGRADE_IDS = new Set<string>(UPGRADES.map((item) => item.id))
+
+function knownFlash(ids: unknown): FlashId[] {
+  if (!Array.isArray(ids)) return []
+  return ids.filter((id): id is FlashId => typeof id === 'string' && FLASH_IDS.has(id as FlashId))
 }
 
-function migratePortfolio(entries: PortfolioEntry[] | undefined): PortfolioEntry[] {
-  return (entries ?? []).map((entry) => ({
-    ...entry,
-    name: entry.name || FLASH.find((piece) => piece.id === entry.flashId)?.name || 'Paragon Parlor Piece',
-    spot: entry.spot ?? 'arm',
-    tone: (entry.tone ?? 'fair') as SkinToneId,
-  }))
+/** Non-negative finite number, otherwise the fallback. Guards against hand-edited or corrupt saves. */
+function safeCount(value: unknown, fallback: number): number {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
+function migratePortfolio(entries: unknown): PortfolioEntry[] {
+  if (!Array.isArray(entries)) return []
+  const out: PortfolioEntry[] = []
+  for (const raw of entries) {
+    if (!raw || typeof raw !== 'object') continue
+    const entry = raw as Partial<PortfolioEntry>
+    // Drop entries that can't be displayed (unknown flash or missing image).
+    if (typeof entry.flashId !== 'string' || !FLASH_IDS.has(entry.flashId)) continue
+    if (typeof entry.thumb !== 'string') continue
+    const spot: BodySpotId = typeof entry.spot === 'string' && SPOT_IDS.has(entry.spot) ? entry.spot : 'arm'
+    const tone: SkinToneId = typeof entry.tone === 'string' && TONE_IDS.has(entry.tone) ? entry.tone : 'fair'
+    out.push({
+      ...entry,
+      flashId: entry.flashId,
+      thumb: entry.thumb,
+      name:
+        (typeof entry.name === 'string' && entry.name) ||
+        FLASH.find((piece) => piece.id === entry.flashId)?.name ||
+        'Paragon Parlor Piece',
+      stars: Math.max(0, Math.min(5, Math.round(safeCount(entry.stars, 0)))),
+      pay: safeCount(entry.pay, 0),
+      at: safeCount(entry.at, 0),
+      spot,
+      tone,
+    })
+  }
+  return out
 }
 
 export function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return defaultSave()
-    const parsed = JSON.parse(raw) as Partial<SaveData>
+    const data: unknown = JSON.parse(raw)
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return defaultSave()
+    const parsed = data as Partial<Record<keyof SaveData, unknown>>
     const base = defaultSave()
     const legacyInks = parsed.unlockedInks == null
+    const savedInks = Array.isArray(parsed.unlockedInks) ? parsed.unlockedInks : []
     const unlockedInks = Array.from(
       new Set<InkColor>([
         ...STARTER_INKS,
-        ...(parsed.unlockedInks ?? []),
+        ...savedInks.filter((id): id is InkColor => typeof id === 'string' && INK_IDS.has(id)),
         ...(legacyInks ? (['teal'] as InkColor[]) : []),
       ]),
     )
+    const mastery: Partial<Record<FlashId, number>> = {}
+    if (parsed.mastery && typeof parsed.mastery === 'object' && !Array.isArray(parsed.mastery)) {
+      for (const [id, value] of Object.entries(parsed.mastery as Record<string, unknown>)) {
+        if (FLASH_IDS.has(id as FlashId)) mastery[id as FlashId] = Math.min(5, Math.round(safeCount(value, 0)))
+      }
+    }
+    const upgrades = Array.isArray(parsed.upgrades)
+      ? Array.from(
+          new Set(parsed.upgrades.filter((id): id is UpgradeId => typeof id === 'string' && UPGRADE_IDS.has(id))),
+        )
+      : []
     return {
       ...base,
-      ...parsed,
+      cash: safeCount(parsed.cash, base.cash),
+      stars: safeCount(parsed.stars, base.stars),
+      walkIns: Math.floor(safeCount(parsed.walkIns, base.walkIns)),
+      highScore: safeCount(parsed.highScore, base.highScore),
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : base.muted,
       unlocked: Array.from(new Set([...knownFlash(parsed.unlocked), ...STARTING_UNLOCKS])),
       unlockedInks,
-      upgrades: (parsed.upgrades ?? []) as UpgradeId[],
-      mastery: parsed.mastery ?? {},
+      upgrades,
+      mastery,
       portfolio: migratePortfolio(parsed.portfolio).slice(0, 24),
     }
   } catch {

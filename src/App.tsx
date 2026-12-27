@@ -60,17 +60,20 @@ export default function App() {
   const [shopInk, setShopInk] = useState<InkColor | null>(null)
   const [inspect, setInspect] = useState<PortfolioEntry | null>(null)
   const saveRef = useRef(save)
-  saveRef.current = save
   const walkInRef = useRef(walkIn)
   const modeRef = useRef(mode)
   const chosenRef = useRef(chosen)
   const spotRef = useRef(spot)
   const rushRef = useRef({ left: rushLeft, combo: rushCombo, pieces: rushPieces, score: rushScore })
-  walkInRef.current = walkIn
-  modeRef.current = mode
-  chosenRef.current = chosen
-  spotRef.current = spot
-  rushRef.current = { left: rushLeft, combo: rushCombo, pieces: rushPieces, score: rushScore }
+  // Mirror the latest state into refs after each commit (never during render) for async callbacks.
+  useEffect(() => {
+    saveRef.current = save
+    walkInRef.current = walkIn
+    modeRef.current = mode
+    chosenRef.current = chosen
+    spotRef.current = spot
+    rushRef.current = { left: rushLeft, combo: rushCombo, pieces: rushPieces, score: rushScore }
+  })
 
   const persist = useCallback((next: SaveData) => {
     saveRef.current = next

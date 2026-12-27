@@ -68,7 +68,9 @@ export function Workbench({
   const [hud, setHud] = useState<EngineHud>(EMPTY_HUD)
   const [ready, setReady] = useState(false)
   const [previewInk, setPreviewInk] = useState<InkColor | null>(null)
-  onDoneRef.current = onDone
+  useEffect(() => {
+    onDoneRef.current = onDone
+  })
   const upgradeKey = save.upgrades.join(',')
   const inkKey = save.unlockedInks.join(',')
 

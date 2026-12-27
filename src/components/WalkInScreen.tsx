@@ -61,7 +61,11 @@ export function WalkInScreen({
               Requested: {inkById(walkIn.requestedInk).name}
             </div>
           ) : null}
-          {walkIn.preview ? <div className="cover-badge">VIP PREVIEW · 1.25× PAY</div> : null}
+          {walkIn.preview ? (
+            <div className="cover-badge">
+              {walkIn.client.id === 'vip' ? 'VIP PREVIEW' : 'FLASH PREVIEW'} · 1.25× PAY
+            </div>
+          ) : null}
           {walkIn.coverUp ? <div className="cover-badge">COVER-UP SPECIAL · 1.5× PAY</div> : null}
         </div>
       </div>
@@ -76,7 +80,9 @@ export function WalkInScreen({
           >
             <img src={assetUrl(flash.file)} alt={flash.name} />
             <h3>{flash.name}</h3>
-            {!save.unlocked.includes(flash.id) ? <div className="meta">VIP PREVIEW</div> : null}
+            {!save.unlocked.includes(flash.id) ? (
+              <div className="meta">{walkIn.client.id === 'vip' ? 'VIP PREVIEW' : 'FLASH PREVIEW'}</div>
+            ) : null}
           </button>
         ))}
       </div>

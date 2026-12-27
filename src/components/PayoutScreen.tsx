@@ -2,6 +2,14 @@ import { assetUrl } from '../data'
 import { Hud } from './Hud'
 import type { FlashDef, SaveData, ScoreBreakdown, WalkIn } from '../types'
 
+function ratingLabel(stars: number): string {
+  if (stars >= 5) return 'MASTERPIECE'
+  if (stars === 4) return 'CLEAN WORK'
+  if (stars === 3) return 'SOLID INK'
+  if (stars === 2) return 'ROUGH SESSION'
+  return 'WARM-UP'
+}
+
 interface Props {
   save: SaveData
   walkIn: WalkIn
@@ -34,7 +42,7 @@ export function PayoutScreen({
       <Hud save={save} onMute={onMute} />
       <div className="banner" style={{ marginTop: 8 }}>
         <h1 style={{ fontSize: 42 }}>{score.stars}-STAR</h1>
-        <p>MASTERPIECE</p>
+        <p>{ratingLabel(score.stars)}</p>
       </div>
       <div className="star-row" data-testid="star-row">
         {[1, 2, 3, 4, 5].map((n) => (
@@ -83,7 +91,7 @@ export function PayoutScreen({
         ) : null}
         {score.previewBonus > 0 ? (
           <div>
-            <span>VIP Preview</span>
+            <span>{walkIn.client.id === 'vip' ? 'VIP Preview' : 'Flash Preview'}</span>
             <span>${score.previewBonus}</span>
           </div>
         ) : null}

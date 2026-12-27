@@ -29,11 +29,12 @@ export function nextWalkIn(save: SaveData, rush = false, spotIndex = save.walkIn
   const spot = bodySpot(spotForIndex(spotIndex))
   const tone = toneForIndex(rush ? save.walkIns + spotIndex : save.walkIns)
   const requestedInk = n % 3 === 0 ? PRO_INKS[n % PRO_INKS.length].id : null
+  const spotWord = spot.id === 'arm' ? 'forearm' : spot.id === 'back' ? 'upper back' : 'lower leg'
   const spoken = preview
-    ? `VIP preview—bring me ${flash.name}. Premium chair rate if you nail the flash.`
+    ? `${client.id === 'vip' ? 'VIP preview' : 'Flash preview'}—bring me ${flash.name}. Premium chair rate if you nail the flash.`
     : coverUp
       ? 'Cover-up special—ink right over this old doodle. 1.5× if you bury it clean.'
-      : client.quotes[n % client.quotes.length]
+      : client.quotes[n % client.quotes.length].replace(/forearm/gi, spotWord)
   const inkLine = requestedInk ? ` Requested: ${inkById(requestedInk).name}.` : ''
   const request = `${spot.label} — ${spoken}${inkLine}`
 
