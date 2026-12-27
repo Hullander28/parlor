@@ -48,7 +48,7 @@
       if (typeof lifecycleHooks.pause === "function") {
         try {
           lifecycleHooks.pause(reason);
-        } catch (err) {
+        } catch {
           /* ignore hook errors */
         }
       }
@@ -57,7 +57,7 @@
       if (typeof lifecycleHooks.resume === "function") {
         try {
           lifecycleHooks.resume(reason);
-        } catch (err) {
+        } catch {
           /* ignore hook errors */
         }
       }
@@ -213,7 +213,7 @@
       if (state.lifecyclePaused && typeof lifecycleHooks.pause === "function") {
         try {
           lifecycleHooks.pause("late_register");
-        } catch (err) {
+        } catch {
           /* ignore */
         }
       }
@@ -315,7 +315,7 @@
           if (res && (res.purchased || res.adsRemoved)) {
             state.adsRemoved = true;
             updateBars();
-            showToast("Ads removed! Thank you for supporting Crucible Works.");
+            showToast("Ads removed! Thank you for supporting Paragon Parlor.");
           } else if (res && !res.canceled && res.message) {
             showToast(res.message);
           }
