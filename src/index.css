@@ -1269,3 +1269,17 @@ img {
     padding-bottom: 2px;
   }
 }
+
+/* Shader guidance: marks the ink caps this piece actually uses. */
+.ink-cap.needed::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -7px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  border-radius: 50%;
+  background: #1ca8a0;
+  border: 2px solid #1c1b1a;
+}

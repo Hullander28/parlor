@@ -41,6 +41,9 @@ const EMPTY_HUD: EngineHud = {
   flipX: false,
   spot: 'arm',
   flowBonus: false,
+  neededInks: [],
+  neededKey: '',
+  wrongInk: null,
 }
 
 function formatDeg(deg: number): string {
@@ -85,6 +88,7 @@ export function Workbench({
       spot,
       skinTone: walkIn.tone,
       unlockedInks: save.unlockedInks,
+      requestedInk: walkIn.requestedInk,
       coverUp: walkIn.coverUp,
       flinches: walkIn.client.flinches && mode === 'career',
       rush: mode === 'rush',
@@ -151,6 +155,9 @@ export function Workbench({
       data-flip={hud.flipX ? '1' : '0'}
       data-spot={hud.spot}
       data-flow={hud.flowBonus ? '1' : '0'}
+      data-needle={hud.needleColor}
+      data-needed={hud.neededKey}
+      data-wrong={hud.wrongInk ?? ''}
       data-tone={walkIn.tone}
     >
       <Hud
@@ -292,12 +299,14 @@ export function Workbench({
           <div className="tray" data-testid="ink-tray">
             {INKS.map((ink) => {
               const open = save.unlockedInks.includes(ink.id)
+              const needed = hud.stage === 'shader' && open && hud.neededInks.includes(ink.id)
               return (
                 <button
                   key={ink.id}
-                  className={`ink-cap ${ink.id} ${hud.needleColor === ink.id ? 'hot' : ''} ${open ? '' : 'locked'}`}
+                  className={`ink-cap ${ink.id} ${hud.needleColor === ink.id ? 'hot' : ''} ${open ? '' : 'locked'} ${needed ? 'needed' : ''}`}
+                  data-needed={needed ? '1' : '0'}
                   data-testid={`ink-${ink.id}`}
-                  aria-label={open ? `${ink.name} ink cap` : `${ink.name} locked`}
+                  aria-label={open ? `${ink.name} ink cap${needed ? ', used on this piece' : ''}` : `${ink.name} locked`}
                   onClick={() => {
                     if (open) engineRef.current?.dip(ink.id)
                     else setPreviewInk(ink.id)

@@ -1,5 +1,13 @@
 import { parlorAudio } from '../audio'
-import { assetUrl, bodySpot, INK_HEX } from '../data'
+import { assetUrl, bodySpot, INK_HEX, inkById } from '../data'
+import {
+  classifyPixel,
+  inkAt,
+  inkIndex,
+  nearestUsable,
+  paletteFor,
+  snapToPalette,
+} from './inkMatch'
 import { loadImage, processFlashImage } from '../flashProcess'
 import { gradeSkinCanvas } from '../skinTone'
 import type {
@@ -43,6 +51,12 @@ export interface EngineHud {
   flipX: boolean
   spot: BodySpotId
   flowBonus: boolean
+  /** Inks this piece needs in the shader (all usable by the player). */
+  neededInks: InkColor[]
+  /** Comma-joined needed inks, handy for UI comparisons and tests. */
+  neededKey: string
+  /** Ink the zone under a wrong-color stroke wants, while the cue is showing. */
+  wrongInk: InkColor | null
 }
 
 interface Particle {
@@ -62,12 +76,20 @@ interface Sample {
   hit: boolean
 }
 
+interface ColorSample extends Sample {
+  /** Effective target ink index for this zone (always an unlocked ink). */
+  ink: number
+  /** Client-requested ink accepted here as an alternate, or -1. */
+  alt: number
+}
+
 interface EngineOptions {
   canvas: HTMLCanvasElement
   flash: FlashDef
   spot: BodySpotId
   skinTone: SkinToneId
   unlockedInks: InkColor[]
+  requestedInk?: InkColor | null
   coverUp: boolean
   flinches: boolean
   rush: boolean
@@ -89,7 +111,30 @@ function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(dx, dy)
 }
 
+/** Pick the host zone for a requested ink: prefer related colors, deterministic tie-break. */
+function nearestDistance(requested: number, zone: number): number {
+  const pref = HOST_PREFERENCE[inkAt(requested)] ?? []
+  const idx = pref.indexOf(inkAt(zone))
+  if (idx >= 0) return idx
+  return 50 + (zone === 0 ? 20 : 0) + Math.abs(zone - requested) * 0.01
+}
+
+const HOST_PREFERENCE: Partial<Record<InkColor, InkColor[]>> = {
+  crimson: ['crimson', 'pink', 'orange', 'magenta', 'umber'],
+  pink: ['pink', 'magenta', 'crimson'],
+  magenta: ['magenta', 'pink', 'crimson', 'purple'],
+  orange: ['orange', 'gold', 'crimson', 'umber'],
+  gold: ['gold', 'orange', 'umber'],
+  umber: ['umber', 'orange', 'gold'],
+  emerald: ['emerald', 'teal'],
+  teal: ['teal', 'cobalt', 'emerald'],
+  cobalt: ['cobalt', 'teal', 'purple'],
+  purple: ['purple', 'cobalt', 'magenta'],
+  white: ['white', 'gold'],
+}
+
 export class TattooEngine {
+
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private opts: EngineOptions
@@ -119,7 +164,22 @@ export class TattooEngine {
   private colorMask: HTMLCanvasElement | null = null
   private smudge: HTMLCanvasElement | null = null
   private lineSamples: Sample[] = []
-  private colorSamples: Sample[] = []
+  private colorSamples: ColorSample[] = []
+  /** Per-pixel natural ink zone (palette index) of the placed color art, 255 = not a color pixel. */
+  private zoneNatural: Uint8Array | null = null
+  /** Per-pixel effective target ink after snapping to usable inks. */
+  private zoneTarget: Uint8Array | null = null
+  /** Per-pixel alternate accepted ink (client request), 255 = none. */
+  private zoneAlt: Uint8Array | null = null
+  private zoneW = 0
+  private zoneH = 0
+  private zoneMasks = new Map<number, HTMLCanvasElement>()
+  private strokeCanvas: HTMLCanvasElement | null = null
+  private palette: number[] = [0]
+  private neededInks: InkColor[] = []
+  private wrongInk: InkColor | null = null
+  private wrongUntil = 0
+  private wrongCueAt = 0
   private stray = 0
   private hits = 0
   private sweetMs = 0
@@ -346,6 +406,9 @@ export class TattooEngine {
 
   setUnlockedInks(ids: InkColor[]): void {
     this.opts.unlockedInks = ids
+    // Newly bought inks take back the zones that were standing in for them.
+    this.assignZoneInks()
+    this.emitHud()
   }
 
   dip(color: InkColor = 'black'): void {
@@ -486,13 +549,112 @@ export class TattooEngine {
     cctx.restore()
     const lineData = lctx.getImageData(0, 0, w, h).data
     const colorData = cctx.getImageData(0, 0, w, h).data
+    this.palette = paletteFor(this.opts.flash.colors)
+    const natural = new Uint8Array(w * h).fill(255)
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4
+        if (colorData[i + 3] > 50) {
+          natural[y * w + x] = snapToPalette(classifyPixel(colorData[i], colorData[i + 1], colorData[i + 2]), this.palette)
+        }
+      }
+    }
+    this.zoneNatural = natural
+    this.zoneW = w
+    this.zoneH = h
+    this.assignZoneInks()
+    const target = this.zoneTarget!
+    const alt = this.zoneAlt!
     for (let y = 0; y < h; y += 4) {
       for (let x = 0; x < w; x += 4) {
         const i = (y * w + x) * 4
         if (lineData[i + 3] > 70) this.lineSamples.push({ x, y, hit: false })
-        if (colorData[i + 3] > 50) this.colorSamples.push({ x, y, hit: false })
+        if (colorData[i + 3] > 50) {
+          const z = y * w + x
+          this.colorSamples.push({ x, y, hit: false, ink: target[z], alt: alt[z] === 255 ? -1 : alt[z] })
+        }
       }
     }
+  }
+
+  /** Map natural zones onto inks the player can use right now, honoring an unlocked client request. */
+  private assignZoneInks(): void {
+    const natural = this.zoneNatural
+    if (!natural) return
+    const usable = new Set<number>([0])
+    for (const id of this.opts.unlockedInks) usable.add(inkIndex(id))
+    const usableList = [...usable]
+    const remap = new Map<number, number>()
+    const target = new Uint8Array(natural.length).fill(255)
+    const present = new Set<number>()
+    for (let i = 0; i < natural.length; i++) {
+      const n = natural[i]
+      if (n === 255) continue
+      let t = remap.get(n)
+      if (t === undefined) {
+        t = nearestUsable(n, usableList)
+        remap.set(n, t)
+      }
+      target[i] = t
+      present.add(t)
+    }
+    const alt = new Uint8Array(natural.length).fill(255)
+    const req = this.opts.requestedInk
+    if (req && req !== 'black' && usable.has(inkIndex(req)) && !present.has(inkIndex(req)) && present.size) {
+      // Requested ink isn't naturally on this piece: accept it on the zone closest to it in color.
+      const ri = inkIndex(req)
+      let host = -1
+      let bestD = Infinity
+      for (const t of present) {
+        const d = nearestDistance(ri, t)
+        if (d < bestD) {
+          bestD = d
+          host = t
+        }
+      }
+      if (host >= 0) {
+        for (let i = 0; i < target.length; i++) if (target[i] === host) alt[i] = ri
+        present.add(ri)
+      }
+    }
+    this.zoneTarget = target
+    this.zoneAlt = alt
+    this.zoneMasks.clear()
+    const order = [...present].sort((a, b) => a - b)
+    this.neededInks = order.map((i) => inkAt(i))
+    for (const s of this.colorSamples) {
+      const x = Math.max(0, Math.min(this.zoneW - 1, Math.round(s.x)))
+      const y = Math.max(0, Math.min(this.zoneH - 1, Math.round(s.y)))
+      const z = y * this.zoneW + x
+      if (target[z] !== 255) {
+        s.ink = target[z]
+        s.alt = alt[z] === 255 ? -1 : alt[z]
+      }
+    }
+  }
+
+  private zoneMaskFor(ink: number): HTMLCanvasElement | null {
+    const target = this.zoneTarget
+    const alt = this.zoneAlt
+    if (!target || !alt) return null
+    const cached = this.zoneMasks.get(ink)
+    if (cached) return cached
+    const c = makeCanvas(this.zoneW, this.zoneH)
+    const ctx = c.getContext('2d')!
+    const img = ctx.createImageData(this.zoneW, this.zoneH)
+    const d = img.data
+    for (let i = 0; i < target.length; i++) {
+      if (target[i] === ink || alt[i] === ink) {
+        const o = i * 4
+        d[o] = 255
+        d[o + 1] = 255
+        d[o + 2] = 255
+        d[o + 3] = 255
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+    this.zoneMasks.set(ink, c)
+    return c
   }
 
   private bind(): void {
@@ -685,7 +847,12 @@ export class TattooEngine {
     const radius = liner ? 18 : this.opts.upgrades.masterInk ? 26 : 22
     const mask = liner ? this.lineMask : this.colorMask
     if (!mask) return
-    const mctx = mask.getContext('2d')!
+    const needle = inkIndex(this.needleColor)
+    // Shader ink only lands on zones whose target ink matches the loaded cap.
+    const zoneMask = liner ? null : this.zoneMaskFor(needle)
+    const strokeTarget = zoneMask ? this.strokeLayer() : mask
+    const mctx = strokeTarget.getContext('2d')!
+    if (zoneMask) mctx.clearRect(0, 0, strokeTarget.width, strokeTarget.height)
     mctx.strokeStyle = '#fff'
     mctx.fillStyle = '#fff'
     mctx.lineCap = 'round'
@@ -695,19 +862,46 @@ export class TattooEngine {
     mctx.moveTo(x0 + jx, y0 + jy)
     mctx.lineTo(x1 + jx, y1 + jy)
     mctx.stroke()
+    if (zoneMask) {
+      mctx.save()
+      mctx.globalCompositeOperation = 'destination-in'
+      mctx.drawImage(zoneMask, 0, 0)
+      mctx.restore()
+      const maskCtx = mask.getContext('2d')!
+      maskCtx.drawImage(strokeTarget, 0, 0)
+    }
 
     const drain = (liner ? 0.011 : 0.008) * (this.opts.upgrades.deepCaps ? 0.6 : 1)
     const travel = dist(x0, y0, x1, y1)
     this.ink = Math.max(0, this.ink - drain * Math.max(0.2, travel / 26))
 
-    const samples = liner ? this.lineSamples : this.colorSamples
     let marked = 0
-    for (const s of samples) {
-      if (s.hit) continue
-      if (this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) {
+    let wrongNear = false
+    let wrongWanted: InkColor | null = null
+    if (liner) {
+      for (const s of this.lineSamples) {
+        if (s.hit) continue
+        if (this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) {
+          s.hit = true
+          marked++
+        }
+      }
+    } else {
+      for (const s of this.colorSamples) {
+        if (!this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) continue
+        const matches = s.ink === needle || s.alt === needle
+        if (!matches) {
+          if (!s.hit) {
+            wrongNear = true
+            if (!wrongWanted) wrongWanted = inkAt(s.ink)
+          }
+          continue
+        }
+        if (s.hit) continue
         s.hit = true
         marked++
       }
+      if (wrongNear && marked === 0 && wrongWanted) this.noteWrongInk(wrongWanted)
     }
     if (marked > 0) {
       this.hits += marked
@@ -717,19 +911,57 @@ export class TattooEngine {
       this.stray += 1
     }
 
-    if (!liner) this.addSmudge(x1, y1, radius)
+    if (!liner && !(wrongNear && marked === 0)) this.addSmudge(x1, y1, radius)
     if (this.opts.rush) {
-      const lctx = this.lineMask!.getContext('2d')!
-      lctx.strokeStyle = '#fff'
-      lctx.lineCap = 'round'
-      lctx.lineWidth = radius * 2
-      lctx.beginPath()
-      lctx.moveTo(x0, y0)
-      lctx.lineTo(x1, y1)
-      lctx.stroke()
+      if (zoneMask) {
+        const lctx2 = this.lineMask!.getContext('2d')!
+        const layer = this.strokeLayer()
+        const l2 = layer.getContext('2d')!
+        l2.clearRect(0, 0, layer.width, layer.height)
+        l2.strokeStyle = '#fff'
+        l2.lineCap = 'round'
+        l2.lineWidth = radius * 2
+        l2.beginPath()
+        l2.moveTo(x0, y0)
+        l2.lineTo(x1, y1)
+        l2.stroke()
+        l2.save()
+        l2.globalCompositeOperation = 'destination-in'
+        l2.drawImage(zoneMask, 0, 0)
+        l2.restore()
+        lctx2.drawImage(layer, 0, 0)
+      } else {
+        const lctx = this.lineMask!.getContext('2d')!
+        lctx.strokeStyle = '#fff'
+        lctx.lineCap = 'round'
+        lctx.lineWidth = radius * 2
+        lctx.beginPath()
+        lctx.moveTo(x0, y0)
+        lctx.lineTo(x1, y1)
+        lctx.stroke()
+      }
       for (const s of this.lineSamples) {
         if (!s.hit && this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) s.hit = true
       }
+    }
+  }
+
+  private strokeLayer(): HTMLCanvasElement {
+    const w = Math.max(1, Math.round(this.cssW))
+    const h = Math.max(1, Math.round(this.cssH))
+    if (!this.strokeCanvas || this.strokeCanvas.width !== w || this.strokeCanvas.height !== h) {
+      this.strokeCanvas = makeCanvas(w, h)
+    }
+    return this.strokeCanvas
+  }
+
+  private noteWrongInk(wanted: InkColor): void {
+    const now = performance.now()
+    this.wrongInk = wanted
+    this.wrongUntil = now + 1400
+    if (now - this.wrongCueAt > 900) {
+      this.wrongCueAt = now
+      this.burst(this.pointerX, this.pointerY, '#E03131', 5)
     }
   }
 
@@ -890,6 +1122,7 @@ export class TattooEngine {
       ctx.drawImage(this.smudge, 0, 0, this.cssW, this.cssH)
     }
     if (this.stage === 'linework') this.drawGuides()
+    if (this.stage === 'shader') this.drawColorHints()
     if (this.stage === 'stamp') {
       this.drawFlowGuide()
       this.drawPlacementFrame()
@@ -1123,7 +1356,55 @@ export class TattooEngine {
     ctx.restore()
   }
 
+  /** Subtle dots on the zones that take the currently loaded ink, plus a wrong-ink cue. */
+  private drawColorHints(): void {
+    const ctx = this.ctx
+    const needle = inkIndex(this.needleColor)
+    const pulse = 0.55 + Math.sin(this.guidePhase / 3) * 0.2
+    ctx.save()
+    for (let i = 0; i < this.colorSamples.length; i += 3) {
+      const s = this.colorSamples[i]
+      if (s.hit) continue
+      if (s.ink !== needle && s.alt !== needle) continue
+      ctx.globalAlpha = pulse
+      ctx.fillStyle = INK_HEX[this.needleColor]
+      ctx.strokeStyle = 'rgba(255,247,232,0.9)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.arc(s.x, s.y, 2.6, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+    }
+    ctx.restore()
+    if (this.wrongInk && performance.now() < this.wrongUntil) {
+      const label = `Needs ${inkById(this.wrongInk).name}`
+      ctx.save()
+      ctx.font = '700 15px Fredoka, sans-serif'
+      const w = ctx.measureText(label).width + 22
+      const x = Math.max(6, Math.min(this.cssW - w - 6, this.pointerX - w / 2))
+      const y = Math.max(8, this.pointerY - 58)
+      ctx.globalAlpha = Math.min(1, (this.wrongUntil - performance.now()) / 300)
+      ctx.fillStyle = '#FFF7E8'
+      ctx.strokeStyle = '#1C1B1A'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, 26, 13)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = INK_HEX[this.wrongInk]
+      ctx.beginPath()
+      ctx.arc(x + 12, y + 13, 5, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = '#1C1B1A'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(label, x + 21, y + 14)
+      ctx.restore()
+    }
+  }
+
   private drawShine(): void {
+
     const ctx = this.ctx
     const x = -this.cssW + this.shine * this.cssW * 2.2
     const g = ctx.createLinearGradient(x, 0, x + 70, this.cssH)
@@ -1232,6 +1513,9 @@ export class TattooEngine {
       flipX: this.place.flipX,
       spot: this.spot.id,
       flowBonus: this.stage === 'stamp' ? this.inFlowZone() : this.flowLocked,
+      neededInks: this.neededInks,
+      neededKey: this.neededInks.join(','),
+      wrongInk: performance.now() < this.wrongUntil ? this.wrongInk : null,
     }
     const prev = this.lastHud
     if (prev && (Object.keys(next) as (keyof EngineHud)[]).every((key) => prev[key] === next[key])) return
