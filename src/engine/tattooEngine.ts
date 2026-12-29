@@ -224,6 +224,33 @@ export class TattooEngine {
   private lastHud: EngineHud | null = null
   private blitCanvas: HTMLCanvasElement | null = null
   private guidePhase = 0
+  private lastTs = 0
+  private paused = false
+  private flinchTimeout = 0
+  private lineHits = 0
+  private colorHits = 0
+  private lineCtx: CanvasRenderingContext2D | null = null
+  private colorCtx: CanvasRenderingContext2D | null = null
+  private smudgeCtx: CanvasRenderingContext2D | null = null
+  private placedLine: HTMLCanvasElement | null = null
+  private placedColor: HTMLCanvasElement | null = null
+  private placedStencil: HTMLCanvasElement | null = null
+  private placedGuide: HTMLCanvasElement | null = null
+  private hintCanvas: HTMLCanvasElement | null = null
+  private hintsDirty = true
+  private linePlate: HTMLCanvasElement | null = null
+  private colorPlate: HTMLCanvasElement | null = null
+  private linePlateDirty = true
+  private colorPlateDirty = true
+  private bgPlate: HTMLCanvasElement | null = null
+  private bgPlateDirty = true
+  private lastDrawnStage: Stage | null = null
+  private canvasRect: DOMRect | null = null
+  private readonly sampleCell = 28
+  private binCols = 0
+  private binRows = 0
+  private lineBins: number[][] = []
+  private colorBins: number[][] = []
 
   constructor(opts: EngineOptions) {
     this.opts = opts
@@ -243,19 +270,25 @@ export class TattooEngine {
       loadImage(assetUrl(this.opts.flash.file)),
     ])
     if (this.disposed) return
-    if (this.spot.id === startedSpot) this.skin = gradeSkinCanvas(skin, this.opts.skinTone)
-    this.flash = processFlashImage(flashImg)
+    if (this.spot.id === startedSpot) {
+      this.skin = gradeSkinCanvas(skin, this.opts.skinTone, `${this.spot.file}:${this.opts.skinTone}`)
+    }
+    this.flash = processFlashImage(flashImg, this.opts.flash.file)
     this.resize()
     this.bind()
     this.running = true
-    this.loop()
+    this.lastTs = 0
+    this.loop(performance.now())
     this.emitHud()
   }
 
   dispose(): void {
     this.disposed = true
     this.running = false
+    this.paused = false
     cancelAnimationFrame(this.raf)
+    if (this.flinchTimeout) window.clearTimeout(this.flinchTimeout)
+    this.flinchTimeout = 0
     this.unbind()
     parlorAudio.stopBuzz()
   }
@@ -264,7 +297,8 @@ export class TattooEngine {
     const parent = this.canvas.parentElement
     const cssW = Math.max(280, parent?.clientWidth ?? 360)
     const cssH = Math.round(cssW * 0.75)
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    // Cap at 1.25 so mid-range phones keep the workbench near 60fps without a soft canvas.
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.25)
     // Mobile browsers fire resize when the address bar shows/hides without changing the canvas
     // box. Rebuilding masks in that case used to wipe the player's progress, so skip no-op resizes.
     if (
@@ -289,6 +323,11 @@ export class TattooEngine {
     this.canvas.width = Math.round(cssW * dpr)
     this.canvas.height = Math.round(cssH * dpr)
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
+    this.canvasRect = null
+    this.hintsDirty = true
+    this.linePlateDirty = true
+    this.colorPlateDirty = true
+    this.bgPlateDirty = true
     const prev = this.base.s
     this.layoutTattoo()
     if (prev > 0) {
@@ -305,6 +344,7 @@ export class TattooEngine {
       if (prevSmudge) this.rescaleMask(prevSmudge, this.smudge)
       this.markSamplesFromMask(this.lineMask, this.lineSamples)
       this.markSamplesFromMask(this.colorMask, this.colorSamples)
+      this.recountHits()
       this.emitHud()
     }
   }
@@ -333,6 +373,14 @@ export class TattooEngine {
       const y = Math.max(0, Math.min(h - 1, Math.round(s.y)))
       if (data[(y * w + x) * 4 + 3] > 40) s.hit = true
     }
+  }
+
+  private recountHits(): void {
+    this.lineHits = 0
+    this.colorHits = 0
+    for (const s of this.lineSamples) if (s.hit) this.lineHits++
+    for (const s of this.colorSamples) if (s.hit) this.colorHits++
+    this.hintsDirty = true
   }
 
   setRotation(deg: number): void {
@@ -376,7 +424,7 @@ export class TattooEngine {
     const skin = await loadImage(assetUrl(next.file))
     if (this.disposed || this.stage !== 'stamp') return
     this.spot = next
-    this.skin = gradeSkinCanvas(skin, this.opts.skinTone)
+    this.skin = gradeSkinCanvas(skin, this.opts.skinTone, `${next.file}:${this.opts.skinTone}`)
     this.place.offsetX = 0
     this.place.offsetY = 0
     this.place.rotationDeg = next.defaultRotation
@@ -414,6 +462,7 @@ export class TattooEngine {
   dip(color: InkColor = 'black'): void {
     if (!this.opts.unlockedInks.includes(color)) return
     this.needleColor = color
+    this.hintsDirty = true
     if (color === 'black' || this.stage === 'linework') this.ink = 1
     else this.ink = Math.min(1, this.ink + 0.85)
     this.inkDips++
@@ -470,12 +519,12 @@ export class TattooEngine {
   private lineCoverage(): number {
     if (this.opts.rush) return this.colorCoverage()
     if (!this.lineSamples.length) return 0
-    return this.lineSamples.filter((s) => s.hit).length / this.lineSamples.length
+    return this.lineHits / this.lineSamples.length
   }
 
   private colorCoverage(): number {
     if (!this.colorSamples.length) return 0
-    return this.colorSamples.filter((s) => s.hit).length / this.colorSamples.length
+    return this.colorHits / this.colorSamples.length
   }
 
   private layoutTattoo(): void {
@@ -534,19 +583,42 @@ export class TattooEngine {
     this.lineMask = makeCanvas(w, h)
     this.colorMask = makeCanvas(w, h)
     this.smudge = makeCanvas(w, h)
+    this.lineCtx = this.lineMask.getContext('2d')
+    this.colorCtx = this.colorMask.getContext('2d')
+    this.smudgeCtx = this.smudge.getContext('2d')
     this.lineSamples = []
     this.colorSamples = []
+    this.lineHits = 0
+    this.colorHits = 0
+    this.hintsDirty = true
+    this.linePlateDirty = true
+    this.colorPlateDirty = true
+    this.bgPlateDirty = true
     if (!this.flash) return
     const placedLine = makeCanvas(w, h)
     const placedColor = makeCanvas(w, h)
+    const placedStencil = makeCanvas(w, h)
+    const placedGuide = makeCanvas(w, h)
     const lctx = placedLine.getContext('2d', { willReadFrequently: true })!
     const cctx = placedColor.getContext('2d', { willReadFrequently: true })!
+    const sctx = placedStencil.getContext('2d')!
+    const gctx = placedGuide.getContext('2d')!
     lctx.save()
     this.drawPlaced(lctx, this.flash.linework)
     lctx.restore()
     cctx.save()
     this.drawPlaced(cctx, this.flash.color)
     cctx.restore()
+    sctx.save()
+    this.drawPlaced(sctx, this.flash.stencil)
+    sctx.restore()
+    gctx.save()
+    this.drawPlaced(gctx, this.flash.guideArt)
+    gctx.restore()
+    this.placedLine = placedLine
+    this.placedColor = placedColor
+    this.placedStencil = placedStencil
+    this.placedGuide = placedGuide
     const lineData = lctx.getImageData(0, 0, w, h).data
     const colorData = cctx.getImageData(0, 0, w, h).data
     this.palette = paletteFor(this.opts.flash.colors)
@@ -573,6 +645,51 @@ export class TattooEngine {
           const z = y * w + x
           this.colorSamples.push({ x, y, hit: false, ink: target[z], alt: alt[z] === 255 ? -1 : alt[z] })
         }
+      }
+    }
+    this.rebuildSampleBins()
+  }
+
+  private rebuildSampleBins(): void {
+    this.binCols = Math.max(1, Math.ceil(this.cssW / this.sampleCell))
+    this.binRows = Math.max(1, Math.ceil(this.cssH / this.sampleCell))
+    const n = this.binCols * this.binRows
+    this.lineBins = Array.from({ length: n }, () => [])
+    this.colorBins = Array.from({ length: n }, () => [])
+    for (let i = 0; i < this.lineSamples.length; i++) {
+      const s = this.lineSamples[i]
+      this.lineBins[this.binIndex(s.x, s.y)].push(i)
+    }
+    for (let i = 0; i < this.colorSamples.length; i++) {
+      const s = this.colorSamples[i]
+      this.colorBins[this.binIndex(s.x, s.y)].push(i)
+    }
+  }
+
+  private binIndex(x: number, y: number): number {
+    const cx = Math.max(0, Math.min(this.binCols - 1, Math.floor(x / this.sampleCell)))
+    const cy = Math.max(0, Math.min(this.binRows - 1, Math.floor(y / this.sampleCell)))
+    return cy * this.binCols + cx
+  }
+
+  private visitNear(
+    bins: number[][],
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    r: number,
+    visit: (index: number) => void,
+  ): void {
+    if (!bins.length) return
+    const minCX = Math.max(0, Math.floor((Math.min(x0, x1) - r) / this.sampleCell))
+    const maxCX = Math.min(this.binCols - 1, Math.floor((Math.max(x0, x1) + r) / this.sampleCell))
+    const minCY = Math.max(0, Math.floor((Math.min(y0, y1) - r) / this.sampleCell))
+    const maxCY = Math.min(this.binRows - 1, Math.floor((Math.max(y0, y1) + r) / this.sampleCell))
+    for (let cy = minCY; cy <= maxCY; cy++) {
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        const bucket = bins[cy * this.binCols + cx]
+        for (let i = 0; i < bucket.length; i++) visit(bucket[i])
       }
     }
   }
@@ -620,6 +737,7 @@ export class TattooEngine {
     this.zoneTarget = target
     this.zoneAlt = alt
     this.zoneMasks.clear()
+    this.hintsDirty = true
     const order = [...present].sort((a, b) => a - b)
     this.neededInks = order.map((i) => inkAt(i))
     for (const s of this.colorSamples) {
@@ -663,6 +781,9 @@ export class TattooEngine {
     window.addEventListener('pointerup', this.onUp)
     window.addEventListener('pointercancel', this.onUp)
     window.addEventListener('resize', this.onResize)
+    document.addEventListener('visibilitychange', this.onVisibility)
+    window.addEventListener('pagehide', this.onBackground)
+    window.addEventListener('pageshow', this.onForeground)
   }
 
   private unbind(): void {
@@ -671,6 +792,36 @@ export class TattooEngine {
     window.removeEventListener('pointerup', this.onUp)
     window.removeEventListener('pointercancel', this.onUp)
     window.removeEventListener('resize', this.onResize)
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    window.removeEventListener('pagehide', this.onBackground)
+    window.removeEventListener('pageshow', this.onForeground)
+  }
+
+  private onVisibility = (): void => {
+    if (document.hidden) this.pauseLoop()
+    else this.resumeLoop()
+  }
+
+  private onBackground = (): void => {
+    this.pauseLoop()
+  }
+
+  private onForeground = (): void => {
+    if (!document.hidden) this.resumeLoop()
+  }
+
+  private pauseLoop(): void {
+    this.paused = true
+    cancelAnimationFrame(this.raf)
+    this.raf = 0
+    parlorAudio.stopBuzz()
+  }
+
+  private resumeLoop(): void {
+    if (!this.running || this.disposed || !this.paused) return
+    this.paused = false
+    this.lastTs = 0
+    this.loop(performance.now())
   }
 
   private beginPlacementGesture(): void {
@@ -725,11 +876,13 @@ export class TattooEngine {
   }
 
   private onResize = (): void => {
+    this.canvasRect = null
     this.resize()
   }
 
   private localPoint(e: PointerEvent): { x: number; y: number } {
-    const rect = this.canvas.getBoundingClientRect()
+    const rect = this.canvasRect ?? this.canvas.getBoundingClientRect()
+    this.canvasRect = rect
     return {
       x: ((e.clientX - rect.left) / rect.width) * this.cssW,
       y: ((e.clientY - rect.top) / rect.height) * this.cssH,
@@ -847,11 +1000,13 @@ export class TattooEngine {
     const radius = liner ? 18 : this.opts.upgrades.masterInk ? 26 : 22
     const mask = liner ? this.lineMask : this.colorMask
     if (!mask) return
+    if (liner) this.linePlateDirty = true
+    else this.colorPlateDirty = true
     const needle = inkIndex(this.needleColor)
     // Shader ink only lands on zones whose target ink matches the loaded cap.
     const zoneMask = liner ? null : this.zoneMaskFor(needle)
     const strokeTarget = zoneMask ? this.strokeLayer() : mask
-    const mctx = strokeTarget.getContext('2d')!
+    const mctx = zoneMask ? strokeTarget.getContext('2d')! : liner ? this.lineCtx! : this.colorCtx!
     if (zoneMask) mctx.clearRect(0, 0, strokeTarget.width, strokeTarget.height)
     mctx.strokeStyle = '#fff'
     mctx.fillStyle = '#fff'
@@ -867,7 +1022,7 @@ export class TattooEngine {
       mctx.globalCompositeOperation = 'destination-in'
       mctx.drawImage(zoneMask, 0, 0)
       mctx.restore()
-      const maskCtx = mask.getContext('2d')!
+      const maskCtx = this.colorCtx ?? mask.getContext('2d')!
       maskCtx.drawImage(strokeTarget, 0, 0)
     }
 
@@ -879,28 +1034,33 @@ export class TattooEngine {
     let wrongNear = false
     let wrongWanted: InkColor | null = null
     if (liner) {
-      for (const s of this.lineSamples) {
-        if (s.hit) continue
+      this.visitNear(this.lineBins, x0, y0, x1, y1, radius + 2, (idx) => {
+        const s = this.lineSamples[idx]
+        if (s.hit) return
         if (this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) {
           s.hit = true
+          this.lineHits++
           marked++
         }
-      }
+      })
     } else {
-      for (const s of this.colorSamples) {
-        if (!this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) continue
+      this.visitNear(this.colorBins, x0, y0, x1, y1, radius + 2, (idx) => {
+        const s = this.colorSamples[idx]
+        if (!this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) return
         const matches = s.ink === needle || s.alt === needle
         if (!matches) {
           if (!s.hit) {
             wrongNear = true
             if (!wrongWanted) wrongWanted = inkAt(s.ink)
           }
-          continue
+          return
         }
-        if (s.hit) continue
+        if (s.hit) return
         s.hit = true
+        this.colorHits++
+        this.hintsDirty = true
         marked++
-      }
+      })
       if (wrongNear && marked === 0 && wrongWanted) this.noteWrongInk(wrongWanted)
     }
     if (marked > 0) {
@@ -913,8 +1073,8 @@ export class TattooEngine {
 
     if (!liner && !(wrongNear && marked === 0)) this.addSmudge(x1, y1, radius)
     if (this.opts.rush) {
+      this.linePlateDirty = true
       if (zoneMask) {
-        const lctx2 = this.lineMask!.getContext('2d')!
         const layer = this.strokeLayer()
         const l2 = layer.getContext('2d')!
         l2.clearRect(0, 0, layer.width, layer.height)
@@ -929,9 +1089,10 @@ export class TattooEngine {
         l2.globalCompositeOperation = 'destination-in'
         l2.drawImage(zoneMask, 0, 0)
         l2.restore()
+        const lctx2 = this.lineCtx ?? this.lineMask!.getContext('2d')!
         lctx2.drawImage(layer, 0, 0)
       } else {
-        const lctx = this.lineMask!.getContext('2d')!
+        const lctx = this.lineCtx ?? this.lineMask!.getContext('2d')!
         lctx.strokeStyle = '#fff'
         lctx.lineCap = 'round'
         lctx.lineWidth = radius * 2
@@ -940,9 +1101,13 @@ export class TattooEngine {
         lctx.lineTo(x1, y1)
         lctx.stroke()
       }
-      for (const s of this.lineSamples) {
-        if (!s.hit && this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) s.hit = true
-      }
+      this.visitNear(this.lineBins, x0, y0, x1, y1, radius + 2, (idx) => {
+        const s = this.lineSamples[idx]
+        if (!s.hit && this.nearStroke(s.x, s.y, x0, y0, x1, y1, radius + 2)) {
+          s.hit = true
+          this.lineHits++
+        }
+      })
     }
   }
 
@@ -984,7 +1149,7 @@ export class TattooEngine {
 
   private addSmudge(x: number, y: number, r: number): void {
     if (!this.smudge) return
-    const ctx = this.smudge.getContext('2d')!
+    const ctx = this.smudgeCtx ?? this.smudge.getContext('2d')!
     ctx.fillStyle = INK_HEX[this.needleColor]
     ctx.globalAlpha = 0.07
     ctx.beginPath()
@@ -995,7 +1160,7 @@ export class TattooEngine {
 
   private wipeAt(x: number, y: number): void {
     if (!this.smudge) return
-    const ctx = this.smudge.getContext('2d')!
+    const ctx = this.smudgeCtx ?? this.smudge.getContext('2d')!
     ctx.save()
     ctx.globalCompositeOperation = 'destination-out'
     ctx.beginPath()
@@ -1012,7 +1177,7 @@ export class TattooEngine {
     this.stage = 'reveal'
     this.shine = 0.01
     if (this.smudge) {
-      const ctx = this.smudge.getContext('2d')!
+      const ctx = this.smudgeCtx ?? this.smudge.getContext('2d')!
       ctx.clearRect(0, 0, this.smudge.width, this.smudge.height)
     }
     parlorAudio.combo()
@@ -1033,8 +1198,9 @@ export class TattooEngine {
     if (this.flinchArmed || !this.opts.flinches) return
     this.flinchArmed = true
     const wait = this.opts.upgrades.balm ? this.spot.flinchWait + 1000 : this.spot.flinchWait
-    window.setTimeout(() => {
-      if (!this.running || this.stage === 'wipe' || this.stage === 'reveal') return
+    this.flinchTimeout = window.setTimeout(() => {
+      this.flinchTimeout = 0
+      if (!this.running || this.paused || this.stage === 'wipe' || this.stage === 'reveal') return
       this.flinchState = 'telegraph'
       this.flinchResolved = false
       this.flinchTimer = this.opts.upgrades.balm ? this.spot.flinchTelegraph + 0.6 : this.spot.flinchTelegraph
@@ -1060,9 +1226,10 @@ export class TattooEngine {
     }
   }
 
-  private loop = (): void => {
-    if (!this.running) return
-    const dt = 1 / 60
+  private loop = (ts = 0): void => {
+    if (!this.running || this.paused) return
+    const dt = this.lastTs ? Math.min(0.05, Math.max(0.008, (ts - this.lastTs) / 1000)) : 1 / 60
+    this.lastTs = ts
     this.update(dt)
     this.draw()
     this.hudTick++
@@ -1101,22 +1268,67 @@ export class TattooEngine {
         this.opts.onComplete(this.stats(), this.snapshot())
       }
     }
-    for (const p of this.particles) {
+    let alive = 0
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i]
       p.life -= dt
+      if (p.life <= 0) continue
       p.x += p.vx * dt
       p.y += p.vy * dt
       p.vy += 80 * dt
+      this.particles[alive++] = p
     }
-    this.particles = this.particles.filter((p) => p.life > 0)
+    this.particles.length = alive
+  }
+
+  private ensurePlate(current: HTMLCanvasElement | null): HTMLCanvasElement {
+    const w = Math.max(1, Math.round(this.cssW))
+    const h = Math.max(1, Math.round(this.cssH))
+    if (!current || current.width !== w || current.height !== h) return makeCanvas(w, h)
+    return current
+  }
+
+  private rebuildBgPlate(): void {
+    this.bgPlate = this.ensurePlate(this.bgPlate)
+    const ctx = this.bgPlate.getContext('2d')!
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, this.bgPlate.width, this.bgPlate.height)
+    const prev = this.ctx
+    this.ctx = ctx
+    if (this.skin) this.drawCover(this.skin)
+    if (this.opts.coverUp && this.stage !== 'reveal' && this.stage !== 'stamp') this.drawDoodle()
+    this.ctx = prev
+    if (
+      this.flash &&
+      this.placedStencil &&
+      this.stampPop <= 0 &&
+      (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe')
+    ) {
+      ctx.save()
+      ctx.globalAlpha = this.stage === 'linework' ? 0.62 : 0.28
+      ctx.drawImage(this.placedStencil, 0, 0, this.cssW, this.cssH)
+      ctx.restore()
+    }
+    this.bgPlateDirty = false
   }
 
   private draw(): void {
     const ctx = this.ctx
     ctx.clearRect(0, 0, this.cssW, this.cssH)
-    if (this.skin) this.drawCover(this.skin)
-    if (this.opts.coverUp && this.stage !== 'reveal' && this.stage !== 'stamp') this.drawDoodle()
+    if (this.stage !== this.lastDrawnStage) {
+      this.bgPlateDirty = true
+      this.lastDrawnStage = this.stage
+    }
+    const usePlate = this.stage !== 'stamp' && this.stampPop <= 0
+    if (usePlate) {
+      if (this.bgPlateDirty || !this.bgPlate) this.rebuildBgPlate()
+      if (this.bgPlate) ctx.drawImage(this.bgPlate, 0, 0, this.cssW, this.cssH)
+    } else {
+      if (this.skin) this.drawCover(this.skin)
+      if (this.opts.coverUp && this.stage !== 'reveal' && this.stage !== 'stamp') this.drawDoodle()
+    }
     if (this.flash && this.stage === 'stamp') this.drawPlacement()
-    else if (this.flash) this.drawTattoo()
+    else if (this.flash) this.drawTattoo(usePlate)
     if (this.opts.coverUp && this.stage === 'stamp') this.drawDoodle()
     if (this.smudge && this.stage !== 'reveal' && this.stage !== 'stamp') {
       ctx.drawImage(this.smudge, 0, 0, this.cssW, this.cssH)
@@ -1233,31 +1445,32 @@ export class TattooEngine {
     ctx.restore()
   }
 
-  private drawTattoo(): void {
+  private drawTattoo(skipStencil = false): void {
     if (!this.flash) return
     const ctx = this.ctx
     const pop = this.stampPop > 0 ? 1 + this.stampPop * 0.08 : 1
 
-    if (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe') {
+    if (!skipStencil && (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe')) {
       ctx.save()
       ctx.globalAlpha = this.stage === 'linework' ? 0.62 : 0.28
-      this.drawPlaced(ctx, this.flash.stencil, pop)
+      if (this.stampPop <= 0 && this.placedStencil) ctx.drawImage(this.placedStencil, 0, 0, this.cssW, this.cssH)
+      else this.drawPlaced(ctx, this.flash.stencil, pop)
       ctx.restore()
     }
 
     if (this.lineMask && (this.stage === 'linework' || this.stage === 'shader' || this.stage === 'wipe' || this.stage === 'reveal')) {
-      this.blitMasked(this.flash.linework, this.lineMask, this.stage === 'reveal' ? 0.0 : 1)
+      this.blitMasked(this.flash.linework, this.lineMask, this.stage === 'reveal' ? 0.0 : 1, 1, this.placedLine)
     }
 
     if (
       this.colorMask &&
       (this.stage === 'shader' || this.stage === 'wipe' || this.stage === 'reveal' || this.opts.rush)
     ) {
-      this.blitMasked(this.flash.color, this.colorMask, 1)
+      this.blitMasked(this.flash.color, this.colorMask, 1, 1, this.placedColor)
     }
 
     if (this.stage === 'reveal') {
-      this.blitMasked(this.flash.color, null, 1)
+      this.blitMasked(this.flash.color, null, 1, 1, this.placedColor)
     }
   }
 
@@ -1266,36 +1479,65 @@ export class TattooEngine {
     mask: HTMLCanvasElement | null,
     alpha: number,
     pop = 1,
+    placed: HTMLCanvasElement | null = null,
   ): void {
     if (alpha <= 0) return
+    const plate =
+      mask && mask === this.lineMask
+        ? 'line'
+        : mask && mask === this.colorMask
+          ? 'color'
+          : null
+    if (plate === 'line' && this.linePlate && !this.linePlateDirty && this.stampPop <= 0) {
+      this.compositeInk(this.linePlate, alpha)
+      return
+    }
+    if (plate === 'color' && this.colorPlate && !this.colorPlateDirty && this.stampPop <= 0) {
+      this.compositeInk(this.colorPlate, alpha)
+      return
+    }
     const w = Math.max(1, Math.round(this.cssW))
     const h = Math.max(1, Math.round(this.cssH))
-    if (!this.blitCanvas || this.blitCanvas.width !== w || this.blitCanvas.height !== h) {
-      this.blitCanvas = makeCanvas(w, h)
-    }
-    const tmp = this.blitCanvas
+    const tmp =
+      plate === 'line'
+        ? (this.linePlate = this.ensurePlate(this.linePlate))
+        : plate === 'color'
+          ? (this.colorPlate = this.ensurePlate(this.colorPlate))
+          : !this.blitCanvas || this.blitCanvas.width !== w || this.blitCanvas.height !== h
+            ? (this.blitCanvas = makeCanvas(w, h))
+            : this.blitCanvas
     const tctx = tmp.getContext('2d')!
     tctx.setTransform(1, 0, 0, 1, 0, 0)
     tctx.globalCompositeOperation = 'source-over'
     tctx.globalAlpha = 1
     tctx.clearRect(0, 0, w, h)
-    tctx.save()
-    this.drawPlaced(tctx, art, pop)
-    tctx.restore()
+    if (placed && this.stampPop <= 0 && pop === 1) {
+      tctx.drawImage(placed, 0, 0)
+    } else {
+      tctx.save()
+      this.drawPlaced(tctx, art, pop)
+      tctx.restore()
+    }
     if (mask) {
       tctx.globalCompositeOperation = 'destination-in'
       tctx.drawImage(mask, 0, 0)
     }
+    if (plate === 'line') this.linePlateDirty = false
+    if (plate === 'color') this.colorPlateDirty = false
+    this.compositeInk(tmp, alpha)
+  }
+
+  private compositeInk(src: HTMLCanvasElement, alpha: number): void {
     const deep = this.opts.skinTone === 'deep'
     const tan = this.opts.skinTone === 'tan'
     this.ctx.save()
     this.ctx.globalAlpha = deep ? alpha * 0.42 : tan ? alpha * 0.72 : alpha
     this.ctx.globalCompositeOperation = 'multiply'
-    this.ctx.drawImage(tmp, 0, 0)
+    this.ctx.drawImage(src, 0, 0)
     this.ctx.restore()
     this.ctx.save()
     this.ctx.globalAlpha = deep ? alpha : alpha * 0.82
-    this.ctx.drawImage(tmp, 0, 0)
+    this.ctx.drawImage(src, 0, 0)
     this.ctx.restore()
   }
 
@@ -1344,38 +1586,56 @@ export class TattooEngine {
     if (!this.flash) return
     const ctx = this.ctx
     ctx.save()
-    ctx.shadowColor = '#FFE08A'
-    ctx.shadowBlur = 14
     ctx.globalAlpha = 0.88 + Math.sin(this.guidePhase / 3) * 0.12
-    const f = this.frame()
-    ctx.translate(f.cx, f.cy)
-    ctx.rotate(f.rot)
-    if (this.place.flipX) ctx.scale(-1, 1)
-    ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
-    ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
+    if (this.placedGuide) {
+      ctx.drawImage(this.placedGuide, 0, 0, this.cssW, this.cssH)
+      ctx.drawImage(this.placedGuide, 0, 0, this.cssW, this.cssH)
+    } else {
+      const f = this.frame()
+      ctx.translate(f.cx, f.cy)
+      ctx.rotate(f.rot)
+      if (this.place.flipX) ctx.scale(-1, 1)
+      ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
+      ctx.drawImage(this.flash.guideArt, -f.size / 2, -f.size / 2, f.size, f.size)
+    }
     ctx.restore()
   }
 
   /** Subtle dots on the zones that take the currently loaded ink, plus a wrong-ink cue. */
-  private drawColorHints(): void {
-    const ctx = this.ctx
+  private rebuildHintCanvas(): void {
+    const w = Math.max(1, Math.round(this.cssW))
+    const h = Math.max(1, Math.round(this.cssH))
+    if (!this.hintCanvas || this.hintCanvas.width !== w || this.hintCanvas.height !== h) {
+      this.hintCanvas = makeCanvas(w, h)
+    }
+    const ctx = this.hintCanvas.getContext('2d')!
+    ctx.clearRect(0, 0, w, h)
     const needle = inkIndex(this.needleColor)
-    const pulse = 0.55 + Math.sin(this.guidePhase / 3) * 0.2
-    ctx.save()
+    ctx.fillStyle = INK_HEX[this.needleColor]
+    ctx.strokeStyle = 'rgba(255,247,232,0.9)'
+    ctx.lineWidth = 1
     for (let i = 0; i < this.colorSamples.length; i += 3) {
       const s = this.colorSamples[i]
       if (s.hit) continue
       if (s.ink !== needle && s.alt !== needle) continue
-      ctx.globalAlpha = pulse
-      ctx.fillStyle = INK_HEX[this.needleColor]
-      ctx.strokeStyle = 'rgba(255,247,232,0.9)'
-      ctx.lineWidth = 1
       ctx.beginPath()
       ctx.arc(s.x, s.y, 2.6, 0, Math.PI * 2)
       ctx.fill()
       ctx.stroke()
     }
-    ctx.restore()
+    this.hintsDirty = false
+  }
+
+  private drawColorHints(): void {
+    const ctx = this.ctx
+    if (this.hintsDirty) this.rebuildHintCanvas()
+    const pulse = 0.55 + Math.sin(this.guidePhase / 3) * 0.2
+    if (this.hintCanvas) {
+      ctx.save()
+      ctx.globalAlpha = pulse
+      ctx.drawImage(this.hintCanvas, 0, 0, this.cssW, this.cssH)
+      ctx.restore()
+    }
     if (this.wrongInk && performance.now() < this.wrongUntil) {
       const label = `Needs ${inkById(this.wrongInk).name}`
       ctx.save()

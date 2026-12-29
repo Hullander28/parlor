@@ -53,8 +53,8 @@ async function sweepCanvas(page, { dipEvery = 8 } = {}) {
     if (!screen) return true
     const ink = await page.$eval('[data-testid="workbench-screen"]', (el) => Number(el.getAttribute('data-ink') || '1'))
     if (ink < 0.35 || stroke % dipEvery === 0) {
-      const stage = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-stage'))
-      const cap = stage === 'shader' ? '[data-testid="ink-crimson"]' : '[data-testid="ink-black"]'
+      const needle = await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-needle') || 'black')
+      const cap = `[data-testid="ink-${needle}"]`
       if (await page.$(cap)) await page.click(cap)
     }
   }
@@ -160,14 +160,20 @@ async function finishPiece(page, label) {
     `${label} shader`,
   )
   await page.click('[data-testid="machine-shader"]').catch(() => {})
-  await page.click('[data-testid="ink-crimson"]')
   for (let pass = 0; pass < 5; pass++) {
-    await sweepCanvas(page, { dipEvery: 6 })
-    await page.click('[data-testid="ink-emerald"]').catch(() => {})
-    await sweepCanvas(page, { dipEvery: 6 })
+    const needed = (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-needed') || ''))
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => id && id !== 'black')
+    const palette = needed.length ? [...needed, 'black'] : ['crimson', 'gold', 'emerald', 'black']
+    for (const ink of palette) {
+      const cap = `[data-testid="ink-${ink}"]`
+      if (await page.$(cap)) await page.click(cap)
+      await sweepCanvas(page, { dipEvery: 6 })
+    }
     const color = Number(await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-color')))
     const canWipe = await page.$('[data-testid="wipe-reveal"]:not([disabled])')
-    console.log(label, 'shader pass', pass, color, Boolean(canWipe))
+    console.log(label, 'shader pass', pass, color, Boolean(canWipe), palette.join('+'))
     if (canWipe || color >= 0.85) break
   }
   await waitFor(
@@ -395,9 +401,16 @@ async function main() {
     'rush ink stage',
   )
   await shot(page, '11-rush-workbench')
-  await page.click('[data-testid="ink-black"]')
   for (let pass = 0; pass < 4; pass++) {
-    await sweepCanvas(page)
+    const needed = (await page.$eval('[data-testid="workbench-screen"]', (el) => el.getAttribute('data-needed') || 'black'))
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+    for (const ink of needed.length ? needed : ['black']) {
+      const cap = `[data-testid="ink-${ink}"]`
+      if (await page.$(cap)) await page.click(cap)
+      await sweepCanvas(page)
+    }
     const canWipe = await page.evaluate(() => {
       const btn = document.querySelector('[data-testid="wipe-reveal"]')
       return btn instanceof HTMLButtonElement && !btn.disabled

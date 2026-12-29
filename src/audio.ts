@@ -60,7 +60,7 @@ export class ParlorAudio {
   }
 
   startBuzz(speed: number): void {
-    if (this.muted) return
+    if (this.muted || this.backgrounded) return
     const ctx = this.ensure()
     if (!this.buzz) {
       const osc = ctx.createOscillator()
@@ -139,7 +139,7 @@ export class ParlorAudio {
     vol: number,
     delay = 0,
   ): void {
-    if (this.muted) return
+    if (this.muted || this.backgrounded) return
     const ctx = this.ensure()
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
@@ -156,7 +156,7 @@ export class ParlorAudio {
   }
 
   private noiseBurst(dur: number, cutoff: number, vol: number): void {
-    if (this.muted) return
+    if (this.muted || this.backgrounded) return
     const ctx = this.ensure()
     const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate)
     const data = buffer.getChannelData(0)

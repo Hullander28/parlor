@@ -58,13 +58,22 @@ function skinMask(data: Uint8ClampedArray, w: number, h: number): Uint8Array {
   return mask
 }
 
-export function gradeSkinCanvas(img: HTMLImageElement, tone: SkinToneId): HTMLCanvasElement {
+const gradedSkin = new Map<string, HTMLCanvasElement>()
+
+export function gradeSkinCanvas(img: HTMLImageElement, tone: SkinToneId, cacheKey?: string): HTMLCanvasElement {
+  if (cacheKey) {
+    const hit = gradedSkin.get(cacheKey)
+    if (hit) return hit
+  }
   const canvas = document.createElement('canvas')
   canvas.width = img.naturalWidth
   canvas.height = img.naturalHeight
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   ctx.drawImage(img, 0, 0)
-  if (tone === 'fair') return canvas
+  if (tone === 'fair') {
+    if (cacheKey) gradedSkin.set(cacheKey, canvas)
+    return canvas
+  }
   const frame = ctx.getImageData(0, 0, canvas.width, canvas.height)
   const data = frame.data
   const mask = skinMask(data, canvas.width, canvas.height)
@@ -85,6 +94,7 @@ export function gradeSkinCanvas(img: HTMLImageElement, tone: SkinToneId): HTMLCa
     data[i + 2] = Math.round(b * (1 - target.mix) + nb * target.mix)
   }
   ctx.putImageData(frame, 0, 0)
+  if (cacheKey) gradedSkin.set(cacheKey, canvas)
   return canvas
 }
 

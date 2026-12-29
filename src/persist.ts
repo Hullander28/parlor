@@ -165,10 +165,6 @@ export function hasUpgrade(save: SaveData, id: UpgradeId): boolean {
   return save.upgrades.includes(id)
 }
 
-export function hasInk(save: SaveData, id: InkColor): boolean {
-  return save.unlockedInks.includes(id)
-}
-
 export function reputationLevel(save: SaveData): number {
   return 1 + Math.floor(save.walkIns / 3) + Math.floor(save.stars / 8)
 }
