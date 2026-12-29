@@ -106,6 +106,9 @@ export function Workbench({
     engine.start().then(() => {
       if (!alive) return
       setReady(true)
+    }).catch(() => {
+      if (!alive) return
+      setReady(false)
     })
     return () => {
       alive = false

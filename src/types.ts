@@ -257,7 +257,6 @@ export interface ProcessedFlash {
   color: HTMLCanvasElement
   stencil: HTMLCanvasElement
   linework: HTMLCanvasElement
-  guides: { x: number; y: number }[][]
   guideArt: HTMLCanvasElement
   colorsUsed: InkColor[]
 }

@@ -59,7 +59,7 @@ export function FlashBook({ save, onMute, onBack, onUnlock }: Props) {
                 className={`flash-card ${open ? '' : 'locked'}`}
                 data-testid={`flash-card-${flash.id}`}
               >
-                <img src={assetUrl(flash.file)} alt={flash.name} />
+                <img src={assetUrl(flash.file)} alt={flash.name} loading="lazy" decoding="async" />
                 <h3>{flash.name}</h3>
                 <div className="meta">
                   {open ? `Mastery ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}` : `Locked · $${flash.unlockCost}`}

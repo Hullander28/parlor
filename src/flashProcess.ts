@@ -58,104 +58,13 @@ function detectColors(data: Uint8ClampedArray): InkColor[] {
   return used
 }
 
-function extractGuides(line: ImageData, w: number, h: number): { x: number; y: number }[][] {
-  const step = 6
-  const cols = Math.ceil(w / step)
-  const rows = Math.ceil(h / step)
-  const dark = new Uint8Array(cols * rows)
-  const alphaAt = (px: number, py: number): number => {
-    if (px < 0 || py < 0 || px >= w || py >= h) return 0
-    return line.data[(py * w + px) * 4 + 3]
+const processedFlash = new Map<string, ProcessedFlash>()
+
+export function processFlashImage(img: HTMLImageElement, cacheKey?: string): ProcessedFlash {
+  if (cacheKey) {
+    const hit = processedFlash.get(cacheKey)
+    if (hit) return hit
   }
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      const px = Math.min(w - 1, x * step + 2)
-      const py = Math.min(h - 1, y * step + 2)
-      if (alphaAt(px, py) < 90) continue
-      const edge =
-        alphaAt(px - 3, py) < 40 ||
-        alphaAt(px + 3, py) < 40 ||
-        alphaAt(px, py - 3) < 40 ||
-        alphaAt(px, py + 3) < 40
-      if (edge) dark[y * cols + x] = 1
-    }
-  }
-
-  const used = new Uint8Array(cols * rows)
-  const strokes: { x: number; y: number }[][] = []
-  const neighbors = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-    [1, 1],
-    [1, -1],
-    [-1, 1],
-    [-1, -1],
-  ]
-
-  const degree = (x: number, y: number): number => {
-    let n = 0
-    for (const [dx, dy] of neighbors) {
-      const nx = x + dx
-      const ny = y + dy
-      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue
-      if (dark[ny * cols + nx]) n++
-    }
-    return n
-  }
-
-  const starts: { x: number; y: number; edge: number }[] = []
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      if (!dark[y * cols + x]) continue
-      starts.push({ x, y, edge: degree(x, y) <= 2 ? 0 : 1 })
-    }
-  }
-  starts.sort((a, b) => a.edge - b.edge)
-
-  for (const start of starts) {
-    const idx = start.y * cols + start.x
-    if (used[idx]) continue
-    const stroke: { x: number; y: number }[] = []
-    let cx = start.x
-    let cy = start.y
-    let prevX = -99
-    let prevY = -99
-    for (let n = 0; n < 180; n++) {
-      const ci = cy * cols + cx
-      if (used[ci]) break
-      used[ci] = 1
-      stroke.push({ x: (cx * step) / w, y: (cy * step) / h })
-      let best: [number, number] | null = null
-      let bestScore = 99
-      for (const [dx, dy] of neighbors) {
-        const nx = cx + dx
-        const ny = cy + dy
-        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue
-        const ni = ny * cols + nx
-        if (!dark[ni] || used[ni]) continue
-        const reverse = nx === prevX && ny === prevY ? 8 : 0
-        const score = dx * dx + dy * dy + reverse
-        if (score < bestScore) {
-          bestScore = score
-          best = [nx, ny]
-        }
-      }
-      if (!best) break
-      prevX = cx
-      prevY = cy
-      cx = best[0]
-      cy = best[1]
-    }
-    if (stroke.length >= 12) strokes.push(stroke)
-  }
-
-  strokes.sort((a, b) => b.length - a.length)
-  return strokes.slice(0, 12)
-}
-
-export function processFlashImage(img: HTMLImageElement): ProcessedFlash {
   const w = img.naturalWidth
   const h = img.naturalHeight
   const src = makeCanvas(w, h)
@@ -224,22 +133,32 @@ export function processFlashImage(img: HTMLImageElement): ProcessedFlash {
   const guideArt = makeCanvas(w, h)
   guideArt.getContext('2d')!.putImageData(guide, 0, 0)
 
-  return {
+  const processed: ProcessedFlash = {
     color: colorCanvas,
     stencil: stencilCanvas,
     linework: lineCanvas,
-    guides: extractGuides(line, w, h),
     guideArt,
     colorsUsed: detectColors(color.data),
   }
+  if (cacheKey) processedFlash.set(cacheKey, processed)
+  return processed
 }
 
+const imageCache = new Map<string, Promise<HTMLImageElement>>()
+
 export function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
+  const hit = imageCache.get(src)
+  if (hit) return hit
+  const pending = new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image()
     img.decoding = 'async'
     img.onload = () => resolve(img)
-    img.onerror = () => reject(new Error(`Failed to load ${src}`))
+    img.onerror = () => {
+      imageCache.delete(src)
+      reject(new Error(`Failed to load ${src}`))
+    }
     img.src = src
   })
+  imageCache.set(src, pending)
+  return pending
 }

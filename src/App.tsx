@@ -19,6 +19,7 @@ import {
   inkById,
   PIGMENT_CASE_COST,
   PRO_INKS,
+  STARTING_UNLOCKS,
 } from './data'
 import { loadImage } from './flashProcess'
 import { onSessionCompleted, remountIapBars, setMonetizationLifecycleHooks } from './monetization'
@@ -59,6 +60,7 @@ export default function App() {
   const [stage, setStage] = useState<Stage | null>(null)
   const [shopInk, setShopInk] = useState<InkColor | null>(null)
   const [inspect, setInspect] = useState<PortfolioEntry | null>(null)
+  const [pageHidden, setPageHidden] = useState(() => typeof document !== 'undefined' && document.hidden)
   const saveRef = useRef(save)
   const walkInRef = useRef(walkIn)
   const modeRef = useRef(mode)
@@ -106,13 +108,33 @@ export default function App() {
   }, [screen])
 
   useEffect(() => {
+    const onVis = () => setPageHidden(document.hidden)
+    const onHide = () => setPageHidden(true)
+    const onShow = () => setPageHidden(document.hidden)
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('pagehide', onHide)
+    window.addEventListener('pageshow', onShow)
+    return () => {
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('pagehide', onHide)
+      window.removeEventListener('pageshow', onShow)
+    }
+  }, [])
+
+  useEffect(() => {
     let cancelled = false
-    Promise.all(ASSET_FILES.map((file) => loadImage(assetUrl(file))))
+    const bootFiles = [
+      ...ASSET_FILES.filter((file) => !file.startsWith('flash_')),
+      ...STARTING_UNLOCKS.map((id) => flashById(id).file),
+    ]
+    Promise.all(bootFiles.map((file) => loadImage(assetUrl(file))))
       .then((images) => {
         if (cancelled) return
         const bad = images.find((img) => img.naturalWidth <= 0)
         if (bad) throw new Error('An asset failed to decode')
         setScreen('title')
+        const rest = ASSET_FILES.filter((file) => !bootFiles.includes(file))
+        void Promise.all(rest.map((file) => loadImage(assetUrl(file)))).catch(() => undefined)
       })
       .catch((err: unknown) => {
         if (!cancelled) setBootError(err instanceof Error ? err.message : 'Asset load failed')
@@ -139,7 +161,7 @@ export default function App() {
   }, [mode, save.cash, save.highScore, save.muted, save.stars, screen, stage])
 
   useEffect(() => {
-    if (mode !== 'rush' || (screen !== 'walkin' && screen !== 'workbench')) return
+    if (pageHidden || mode !== 'rush' || (screen !== 'walkin' && screen !== 'workbench')) return
     const id = window.setInterval(() => {
       setRushLeft((t) => {
         if (t <= 1) {
@@ -150,7 +172,7 @@ export default function App() {
       })
     }, 1000)
     return () => window.clearInterval(id)
-  }, [mode, screen])
+  }, [mode, pageHidden, screen])
 
   useEffect(() => {
     if (mode === 'rush' && rushLeft === 0 && (screen === 'walkin' || screen === 'workbench')) {
